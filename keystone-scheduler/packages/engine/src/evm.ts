@@ -1,0 +1,331 @@
+import { DAY, fromMin, toMin, workBetween } from './calendar';
+import type { Activity, Assignment, Baseline, BaselineActivity, Calendar, Project, Resource } from './types';
+
+export const assignmentBudgetCost = (x: Assignment) => x.budgetedUnits * x.pricePerUnit;
+export const assignmentActualCost = (x: Assignment) => x.actualUnits * x.pricePerUnit;
+export const assignmentRemainingCost = (x: Assignment) => x.remainingUnits * x.pricePerUnit;
+
+export function activityCosts(p: Project, activityId: string) {
+  const asg = p.assignments.filter((x) => x.activityId === activityId);
+  const sum = (f: (x: Assignment) => number) => asg.reduce((s, x) => s + f(x), 0);
+  const budget = sum(assignmentBudgetCost);
+  const actual = sum(assignmentActualCost);
+  const remaining = sum(assignmentRemainingCost);
+  return { budget, actual, remaining, atCompletion: actual + remaining };
+}
+
+/** Activity % complete per its percent-complete type (P6 "Activity % Complete"). 0..100 */
+export function percentComplete(a: Activity, p?: Project): number {
+  if (a.status === 'Completed') return 100;
+  if (a.status === 'NotStarted' && a.percentCompleteType !== 'Physical') return 0;
+  if (a.percentCompleteType === 'Physical') return clamp(a.physicalPercent ?? 0);
+  if (a.percentCompleteType === 'Units' && p) {
+    const asg = p.assignments.filter((x) => x.activityId === a.id);
+    const act = asg.reduce((s, x) => s + x.actualUnits, 0);
+    const atc = asg.reduce((s, x) => s + x.actualUnits + x.remainingUnits, 0);
+    return atc > 0 ? clamp((act / atc) * 100) : 0;
+  }
+  // Duration % = (OD - RD) / OD
+  if (!a.originalDuration) return a.status === 'InProgress' ? 0 : 0;
+  return clamp(((a.originalDuration - a.remainingDuration) / a.originalDuration) * 100);
+}
+const clamp = (x: number) => Math.max(0, Math.min(100, x));
+
+// --------------------------- Spreads ---------------------------
+export type Interval = 'Day' | 'Week' | 'Month';
+export interface Bucket {
+  start: string;
+  end: string;
+  s: number;
+  e: number;
+}
+
+export function buckets(from: number, to: number, interval: Interval): Bucket[] {
+  const out: Bucket[] = [];
+  let s = Math.floor(from / DAY) * DAY;
+  if (interval === 'Week') {
+    const wd = new Date(s * 60000).getUTCDay(); // align to Monday
+    s -= ((wd + 6) % 7) * DAY;
+  }
+  if (interval === 'Month') {
+    const d = new Date(s * 60000);
+    s = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) / 60000;
+  }
+  let guard = 0;
+  while (s < to && guard++ < 5000) {
+    let e: number;
+    if (interval === 'Day') e = s + DAY;
+    else if (interval === 'Week') e = s + 7 * DAY;
+    else {
+      const d = new Date(s * 60000);
+      e = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1) / 60000;
+    }
+    out.push({ s, e, start: fromMin(s), end: fromMin(e) });
+    s = e;
+  }
+  return out;
+}
+
+/** Distribute `amount` linearly over working time between start and finish into buckets (adds into `into`). */
+export function spread(cal: Calendar, start: number, finish: number, amount: number, bks: Bucket[], into: number[]) {
+  if (!amount) return;
+  const total = workBetween(cal, start, finish);
+  if (total <= 0) {
+    const i = bks.findIndex((b) => start >= b.s && start < b.e);
+    if (i >= 0) into[i] += amount;
+    return;
+  }
+  bks.forEach((b, i) => {
+    const s = Math.max(b.s, start);
+    const e = Math.min(b.e, finish);
+    if (e > s) into[i] += (amount * workBetween(cal, s, e)) / total;
+  });
+}
+
+// --------------------------- Baselines ---------------------------
+export function makeBaseline(p: Project, id: string, name: string): Baseline {
+  return {
+    id,
+    projectId: p.id,
+    name,
+    createdAt: new Date().toISOString(),
+    dataDate: p.dataDate,
+    activities: p.activities.map(
+      (a): BaselineActivity => ({
+        id: a.id,
+        code: a.code,
+        start: a.start ?? a.earlyStart ?? null,
+        finish: a.finish ?? a.earlyFinish ?? null,
+        originalDuration: a.originalDuration,
+        budgetCost: activityCosts(p, a.id).budget,
+        calendarId: a.calendarId,
+      }),
+    ),
+  };
+}
+
+// --------------------------- Earned Value ---------------------------
+export interface EvmRow {
+  id: string;
+  code: string;
+  name: string;
+  bac: number;
+  pv: number;
+  ev: number;
+  ac: number;
+  etc: number;
+  eac: number;
+  sv: number;
+  cv: number;
+  spi: number | null;
+  cpi: number | null;
+  pct: number;
+  blStart: string | null;
+  blFinish: string | null;
+  varFinishDays: number | null;
+}
+
+export interface EvmResult {
+  dataDate: string;
+  baselineName: string;
+  totals: Omit<EvmRow, 'id' | 'code' | 'name' | 'blStart' | 'blFinish' | 'varFinishDays'> & {
+    tcpi: number | null;
+    vac: number;
+    eacCpi: number | null;
+    bei: number | null;
+    plannedComplete: number;
+    actualComplete: number;
+  };
+  rows: EvmRow[];
+  curve: { start: string; pvCum: number; forecastCum: number; acCum: number | null; evCum: number | null }[];
+}
+
+export function earnedValue(p: Project, baseline: Baseline | null, calendars: Calendar[], interval: Interval = 'Month'): EvmResult {
+  const calMap = new Map(calendars.map((c) => [c.id, c]));
+  const def = calMap.get(p.defaultCalendarId) || calendars[0];
+  const calOf = (id: string) => calMap.get(id) || def;
+  const bl: Baseline = baseline ?? makeBaseline(p, '__current', 'Current project (no baseline assigned)');
+  const blMap = new Map(bl.activities.map((x) => [x.id, x]));
+  const dd = toMin(p.dataDate);
+
+  const pvAt = (b: BaselineActivity | undefined, t: number): number => {
+    if (!b || !b.start || !b.finish || !b.budgetCost) return 0;
+    const s = toMin(b.start);
+    const f = toMin(b.finish);
+    if (t <= s) return 0;
+    if (t >= f) return b.budgetCost;
+    const c = calOf(b.calendarId);
+    const tot = workBetween(c, s, f);
+    return tot > 0 ? (b.budgetCost * workBetween(c, s, t)) / tot : b.budgetCost;
+  };
+
+  const rows: EvmRow[] = [];
+  let blFinishedByDD = 0;
+  let actuallyFinished = 0;
+  for (const a of p.activities) {
+    if (a.type === 'WBSSummary') continue;
+    const b = blMap.get(a.id);
+    const costs = activityCosts(p, a.id);
+    const bac = b ? b.budgetCost : costs.budget;
+    const pct = percentComplete(a, p);
+    const ev = (bac * pct) / 100;
+    const pv = pvAt(b, dd);
+    const ac = costs.actual;
+    const etc = costs.remaining;
+    const eac = ac + etc;
+    if (b?.finish && toMin(b.finish) <= dd) {
+      blFinishedByDD++;
+      if (a.status === 'Completed') actuallyFinished++;
+    }
+    const c = calOf(a.calendarId);
+    const varFin = b?.finish && a.finish ? workBetween(c, toMin(a.finish), toMin(b.finish)) / 60 / (c.hoursPerDay || 8) : null;
+    rows.push({
+      id: a.id,
+      code: a.code,
+      name: a.name,
+      bac,
+      pv,
+      ev,
+      ac,
+      etc,
+      eac,
+      sv: ev - pv,
+      cv: ev - ac,
+      spi: pv ? ev / pv : null,
+      cpi: ac ? ev / ac : null,
+      pct,
+      blStart: b?.start ?? null,
+      blFinish: b?.finish ?? null,
+      varFinishDays: varFin,
+    });
+  }
+  const sum = (k: keyof EvmRow) => rows.reduce((s, r) => s + (r[k] as number), 0);
+  const BAC = sum('bac');
+  const PV = sum('pv');
+  const EV = sum('ev');
+  const AC = sum('ac');
+  const ETC = sum('etc');
+  const EAC = AC + ETC;
+  const CPI = AC ? EV / AC : null;
+
+  // ---- S-curve ----
+  const dates: number[] = [dd];
+  for (const b of bl.activities) {
+    if (b.start) dates.push(toMin(b.start));
+    if (b.finish) dates.push(toMin(b.finish));
+  }
+  for (const a of p.activities) {
+    if (a.start) dates.push(toMin(a.start));
+    if (a.finish) dates.push(toMin(a.finish));
+  }
+  const from = Math.min(...dates);
+  const to = Math.max(...dates) + DAY;
+  const bks = buckets(from, to, interval);
+  const pvB = new Array(bks.length).fill(0);
+  const fcB = new Array(bks.length).fill(0);
+  for (const b of bl.activities) if (b.start && b.finish) spread(calOf(b.calendarId), toMin(b.start), toMin(b.finish), b.budgetCost, bks, pvB);
+  for (const a of p.activities) {
+    if (a.type === 'WBSSummary') continue;
+    const c = calOf(a.calendarId);
+    const costs = activityCosts(p, a.id);
+    if (a.actualStart) {
+      const af = a.actualFinish ? toMin(a.actualFinish) : dd;
+      spread(c, toMin(a.actualStart), Math.max(af, toMin(a.actualStart)), costs.actual, bks, fcB);
+    }
+    if (a.status !== 'Completed' && a.earlyStart && a.earlyFinish)
+      spread(c, toMin(a.earlyStart), toMin(a.earlyFinish), costs.remaining, bks, fcB);
+  }
+  let pc = 0;
+  let fc = 0;
+  const curve = bks.map((b, i) => {
+    pc += pvB[i];
+    fc += fcB[i];
+    return {
+      start: b.start,
+      pvCum: pc,
+      forecastCum: fc,
+      acCum: null as number | null,
+      evCum: null as number | null,
+    };
+  });
+  // Place AC/EV at the data date bucket
+  const ddIdx = bks.findIndex((b) => dd >= b.s && dd < b.e);
+  if (ddIdx >= 0) {
+    curve[ddIdx].acCum = AC;
+    curve[ddIdx].evCum = EV;
+  }
+
+  return {
+    dataDate: p.dataDate,
+    baselineName: bl.name,
+    totals: {
+      bac: BAC,
+      pv: PV,
+      ev: EV,
+      ac: AC,
+      etc: ETC,
+      eac: EAC,
+      sv: EV - PV,
+      cv: EV - AC,
+      spi: PV ? EV / PV : null,
+      cpi: CPI,
+      pct: BAC ? (EV / BAC) * 100 : 0,
+      tcpi: BAC - AC ? (BAC - EV) / (BAC - AC) : null,
+      vac: BAC - EAC,
+      eacCpi: CPI ? BAC / CPI : null,
+      bei: blFinishedByDD ? actuallyFinished / blFinishedByDD : null,
+      plannedComplete: BAC ? (PV / BAC) * 100 : 0,
+      actualComplete: BAC ? (EV / BAC) * 100 : 0,
+    },
+    rows,
+    curve,
+  };
+}
+
+// --------------------------- Resource histogram ---------------------------
+export interface HistogramResult {
+  resource: Resource;
+  buckets: { start: string; actual: number; remaining: number; budgeted: number; limit: number }[];
+}
+
+export function resourceHistogram(
+  p: Project,
+  res: Resource,
+  calendars: Calendar[],
+  interval: Interval = 'Week',
+): HistogramResult {
+  const calMap = new Map(calendars.map((c) => [c.id, c]));
+  const def = calMap.get(p.defaultCalendarId) || calendars[0];
+  const dd = toMin(p.dataDate);
+  const asg = p.assignments.filter((x) => x.resourceId === res.id);
+  const acts = new Map(p.activities.map((a) => [a.id, a]));
+  const dates: number[] = [dd];
+  for (const x of asg) {
+    const a = acts.get(x.activityId);
+    if (a?.start) dates.push(toMin(a.start));
+    if (a?.finish) dates.push(toMin(a.finish));
+  }
+  const bks = buckets(Math.min(...dates), Math.max(...dates) + DAY, interval);
+  const act = new Array(bks.length).fill(0);
+  const rem = new Array(bks.length).fill(0);
+  const bud = new Array(bks.length).fill(0);
+  for (const x of asg) {
+    const a = acts.get(x.activityId);
+    if (!a || !a.start || !a.finish) continue;
+    const c = calMap.get(a.calendarId) || def;
+    if (a.actualStart) spread(c, toMin(a.actualStart), a.actualFinish ? toMin(a.actualFinish) : dd, x.actualUnits, bks, act);
+    if (a.status !== 'Completed' && a.earlyStart && a.earlyFinish) spread(c, toMin(a.earlyStart), toMin(a.earlyFinish), x.remainingUnits, bks, rem);
+    spread(c, toMin(a.start), toMin(a.finish), x.budgetedUnits, bks, bud);
+  }
+  const rc = (res.calendarId && calMap.get(res.calendarId)) || def;
+  return {
+    resource: res,
+    buckets: bks.map((b, i) => ({
+      start: b.start,
+      actual: act[i],
+      remaining: rem[i],
+      budgeted: bud[i],
+      limit: res.type === 'Material' ? 0 : (res.maxUnitsPerHour || 0) * (workBetween(rc, b.s, b.e) / 60),
+    })),
+  };
+}

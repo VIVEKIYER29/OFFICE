@@ -1,0 +1,145 @@
+import { useRef, useState } from 'react';
+import type { Calendar } from '@keystone/engine';
+import { api, type ProjectSummary } from '../api';
+import { Modal, type Notify } from '../App';
+import { fmtDate } from '../util';
+
+export function ProjectsView(props: {
+  projects: ProjectSummary[];
+  calendars: Calendar[];
+  reload: () => void;
+  reloadEnterprise: () => void;
+  open: (id: string) => void;
+  currentId: string | null;
+  notify: Notify;
+}) {
+  const { projects, calendars, reload, notify } = props;
+  const [sel, setSel] = useState<string | null>(props.currentId);
+  const [creating, setCreating] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [form, setForm] = useState({ code: '', name: '', plannedStart: new Date().toISOString().slice(0, 10), mustFinishBy: '', defaultCalendarId: '', currency: 'OMR' });
+
+  const doImport = async (f: File) => {
+    try {
+      const text = await f.text();
+      const r = await api.importXer(text);
+      reload();
+      props.reloadEnterprise();
+      notify(`Imported ${r.projects.map((p) => `${p.code} (${p.activities} activities)`).join(', ')}; ${r.calendars} calendars, ${r.resources} resources.${r.warnings.length ? ` ${r.warnings.length} warnings.` : ''}`);
+    } catch (e) {
+      notify((e as Error).message, true);
+    }
+  };
+
+  const create = async () => {
+    try {
+      const p = await api.createProject({
+        code: form.code || 'NEW',
+        name: form.name || 'New Project',
+        plannedStart: form.plannedStart + 'T08:00',
+        mustFinishBy: form.mustFinishBy ? form.mustFinishBy + 'T17:00' : null,
+        defaultCalendarId: form.defaultCalendarId || calendars[0]?.id,
+        currency: form.currency,
+      });
+      setCreating(false);
+      await reload();
+      props.open(p.id);
+    } catch (e) {
+      notify((e as Error).message, true);
+    }
+  };
+
+  return (
+    <>
+      <div className="toolbar">
+        <button className="btn primary" onClick={() => setCreating(true)}>+ New Project</button>
+        <button className="btn" disabled={!sel} onClick={() => sel && props.open(sel)}>Open</button>
+        <button className="btn" disabled={!sel} onClick={async () => sel && (await api.copyProject(sel), reload(), notify('Project copied'))}>Copy</button>
+        <button
+          className="btn danger"
+          disabled={!sel}
+          onClick={async () => {
+            const p = projects.find((x) => x.id === sel);
+            if (p && confirm(`Delete project ${p.code} and its baselines? This cannot be undone.`)) {
+              await api.deleteProject(p.id);
+              setSel(null);
+              reload();
+            }
+          }}
+        >
+          Delete
+        </button>
+        <div className="sep" />
+        <button className="btn" onClick={() => fileRef.current?.click()}>Import XER…</button>
+        <input ref={fileRef} type="file" accept=".xer,.txt" hidden onChange={(e) => e.target.files?.[0] && doImport(e.target.files[0])} />
+        <a className="btn" style={{ textDecoration: 'none', pointerEvents: sel ? 'auto' : 'none', opacity: sel ? 1 : 0.5 }} href={sel ? `/api/projects/${sel}/export/xer` : undefined}>
+          Export XER
+        </a>
+      </div>
+      <div className="page">
+        <div className="card" style={{ padding: 0 }}>
+          <table className="dt">
+            <thead>
+              <tr>
+                <th>Project ID</th>
+                <th>Project Name</th>
+                <th>Planned Start</th>
+                <th>Data Date</th>
+                <th>Finish</th>
+                <th>Must Finish By</th>
+                <th className="num">Activities</th>
+                <th>Last Scheduled</th>
+              </tr>
+            </thead>
+            <tbody>
+              {projects.map((p) => (
+                <tr key={p.id} className={sel === p.id ? 'sel' : ''} onClick={() => setSel(p.id)} onDoubleClick={() => props.open(p.id)}>
+                  <td><b>{p.code}</b></td>
+                  <td>{p.name}</td>
+                  <td>{fmtDate(p.plannedStart)}</td>
+                  <td>{fmtDate(p.dataDate)}</td>
+                  <td>{fmtDate(p.scheduledFinish)}</td>
+                  <td>{fmtDate(p.mustFinishBy)}</td>
+                  <td className="num">{p.activityCount}</td>
+                  <td className="muted">{p.lastScheduled ? new Date(p.lastScheduled).toLocaleString() : '—'}</td>
+                </tr>
+              ))}
+              {!projects.length && (
+                <tr>
+                  <td colSpan={8} className="muted" style={{ padding: 20 }}>No projects yet. Create one or import a P6 XER file.</td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+        <p className="muted">Double-click a project to open it. XER import brings in WBS, activities, relationships, calendars, resources and assignments; the project is rescheduled on import.</p>
+      </div>
+      {creating && (
+        <Modal
+          title="New Project"
+          onClose={() => setCreating(false)}
+          footer={
+            <>
+              <button className="btn" onClick={() => setCreating(false)}>Cancel</button>
+              <button className="btn primary" onClick={create}>Create</button>
+            </>
+          }
+        >
+          <div className="form">
+            <label><span>Project ID</span><input className="in" value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} /></label>
+            <label><span>Project Name</span><input className="in" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
+            <label><span>Planned Start</span><input className="in" type="date" value={form.plannedStart} onChange={(e) => setForm({ ...form, plannedStart: e.target.value })} /></label>
+            <label><span>Must Finish By (optional)</span><input className="in" type="date" value={form.mustFinishBy} onChange={(e) => setForm({ ...form, mustFinishBy: e.target.value })} /></label>
+            <label>
+              <span>Default Calendar</span>
+              <select className="in" value={form.defaultCalendarId} onChange={(e) => setForm({ ...form, defaultCalendarId: e.target.value })}>
+                {calendars.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+            </label>
+            <label><span>Currency</span><input className="in" value={form.currency} onChange={(e) => setForm({ ...form, currency: e.target.value })} /></label>
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+}

@@ -1,0 +1,13 @@
+{
+  "name": "keystone-scheduler",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Keystone Scheduler - CPM project scheduling system with Primavera P6 scheduling rules",
+  "workspaces": ["packages/engine", "server", "web"],
+  "scripts": {
+    "dev": "npm run dev -w server & npm run dev -w web",
+    "test": "npm test -w packages/engine",
+    "build": "npm run build -w web && npm run build -w server",
+    "start": "npm start -w server"
+  }
+}
