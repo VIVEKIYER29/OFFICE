@@ -1,0 +1,68 @@
+name: Keystone Scheduler - Windows desktop build
+
+# Builds the Windows installer, portable .exe and .zip on a real Windows machine.
+# Runs on every push to the keystone-scheduler branch that touches the app, on demand
+# (Actions tab -> Run workflow), and publishes a GitHub Release for tags like keystone-v1.0.0.
+
+on:
+  push:
+    branches: [keystone-scheduler]
+    paths: ['keystone-scheduler/**', '.github/workflows/keystone-desktop.yml']
+    tags: ['keystone-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    working-directory: keystone-scheduler
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: keystone-scheduler/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Test scheduling engine
+        run: npm test
+
+      - name: Build web UI
+        run: npm run build -w web
+
+      # Code signing is optional. To sign (so Smart App Control / SmartScreen trust the app),
+      # add repository secrets WIN_CSC_LINK (base64 .pfx certificate) and WIN_CSC_KEY_PASSWORD.
+      - name: Build Windows packages
+        working-directory: keystone-scheduler/desktop
+        env:
+          CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          npm run bundle
+          npx electron-builder --win --x64 --publish never -c.win.signAndEditExecutable=true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Keystone-Scheduler-Windows
+          path: |
+            keystone-scheduler/desktop/release/*.exe
+            keystone-scheduler/desktop/release/*.zip
+          if-no-files-found: error
+
+      - name: Publish GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/keystone-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        working-directory: keystone-scheduler/desktop/release
+        run: gh release create "$GITHUB_REF_NAME" *.exe *.zip --title "Keystone Scheduler $GITHUB_REF_NAME" --generate-notes

@@ -7,9 +7,34 @@ resources & costs, earned value, DCMA checks and XER import/export.
 
 ```
 packages/engine   CPM engine (TypeScript, no dependencies) + unit tests
-server            Express API + SQLite (node:sqlite) document store
+server            Express API; SQLite store (server edition) or JSON-file store (desktop)
 web               React front end (activity table + Gantt, details, calendars, resources, EVM, reports)
+desktop           Electron Windows app: embeds the API and shows the UI in a native window
 ```
+
+## Windows desktop app
+
+The desktop app runs the same API inside the app on `127.0.0.1` (random free port), so no
+Node.js, server or browser is needed on the user's PC. It keeps data as JSON files in
+`%APPDATA%\Keystone Scheduler\data`. The File menu has Back Up Data, Restore Data from Backup and
+Open Data Folder.
+
+**Get the Windows build:** on GitHub open **Actions → "Keystone Scheduler - Windows desktop
+build"**, pick the latest run and download the **Keystone-Scheduler-Windows** artifact. It contains:
+
+- `Keystone-Scheduler-<ver>-win-x64.exe` – installer (choose folder, desktop shortcut)
+- `Keystone-Scheduler-<ver>-portable.exe` – single-file app, no install
+- `Keystone-Scheduler-<ver>-win-x64.zip` – unzip and run `Keystone Scheduler.exe`
+
+Push a tag such as `keystone-v1.0.1` to publish these as a GitHub Release.
+
+**Smart App Control / SmartScreen:** the builds are unsigned unless you add a code-signing
+certificate, so Windows Smart App Control will block them. Either have IT allow the app, or buy a
+code-signing certificate and add it as repository secrets `WIN_CSC_LINK` (base64 of the .pfx) and
+`WIN_CSC_KEY_PASSWORD`; the workflow then signs automatically.
+
+Build locally: `npm run desktop` (run in development) or `npm run desktop:win` (on Windows; on
+Linux/macOS building the installer needs Wine, the .zip builds without it).
 
 ## Run it
 

@@ -2,9 +2,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { Baseline, Calendar, LogEntry, Project, Resource } from '@keystone/engine';
+import type { KeystoneStore } from './store';
 
 /** Thin JSON-document store on SQLite. Each record is stored as a JSON blob keyed by id. */
-export class Store {
+export class Store implements KeystoneStore {
   db: DatabaseSync;
   constructor(file: string) {
     if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
