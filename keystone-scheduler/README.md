@@ -101,6 +101,12 @@ TCPI, VAC, BEI. With no baseline assigned, the current project acts as its own b
 - Drag the Gantt date header left to squeeze or right to expand; the scale switches between days, weeks, months, quarters and years as you go (Ctrl + mouse wheel also zooms, − / + buttons and presets in the toolbar, "DD" scrolls to the data date).
 - Drag the divider between the table and the chart to share the width (double-click it to fit the table). Both are kept with the layout.
 
+**Release 4**
+- **Three-line timescale**: Year / Month / Day at day zoom; when squeezed the lower lines switch to weeks, quarters and months so labels stay readable. Year and month labels stay in view while scrolling.
+- **Unlimited Gantt**: the timeline grows in both directions as you scroll past either end, so you can look years before or after the project.
+- **Undo / Redo**: Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) and toolbar buttons, up to 200 steps, covering cell edits, bar drags, links, details-panel changes, adds/deletes, dictionaries and the results of F9 / levelling / Update Progress. Layout and filter changes are not undone (as in P6). Inside a text box Ctrl+Z undoes typing as usual.
+- **WBS roll-ups**: every WBS band (and code / field group) summarises everything below it: earliest start, latest finish, durations as the working-day span on the project calendar, summed costs, units, expenses and earned value, cost-weighted % complete, SPI/CPI and Units/Cost % from the totals, smallest float, baseline dates and variances from the group's own span, and formula columns evaluated on the totals.
+
 **Project data**
 - Activity codes (hierarchical values, colours), user defined fields (text, number, cost, date, indicator, formula), activity steps with weights driving physical %, expenses with cost accounts, duration types (Fixed Duration & Units, Fixed Duration & Units/Time, Fixed Units, Fixed Units/Time), levelling priority.
 - XER import/export now includes ACTVTYPE/ACTVCODE/TASKACTV, UDFTYPE/UDFVALUE, TASKPROC (steps), PROJCOST (expenses) and ACCOUNT.

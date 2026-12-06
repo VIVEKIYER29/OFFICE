@@ -3,7 +3,7 @@ import { fromMin, intervalsFor, percentComplete, toMin, type Activity, type Base
 import type { Row } from './ActivitiesView';
 
 export const ROW = 24;
-export const HDR = 48;
+export const HDR = 54;
 const DAY = 1440;
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const WD = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
@@ -30,17 +30,22 @@ export interface GanttProps {
   onLink: (predId: string, succId: string, type: RelType) => void;
   /** visible width of the Gantt pane: the timescale always fills it, so it can be dragged at any zoom */
   minWidth?: number;
+  /** the scrolling pane, so the timescale keeps year / month labels in view */
+  pane?: React.RefObject<HTMLDivElement>;
 }
 
 // ---------------------------------------------------------------- timescale
 type Unit = 'day' | 'week' | 'month' | 'quarter' | 'year';
-/** Which header rows to show for a zoom level (P6 switches units automatically as you zoom) */
-export function scaleFor(ppd: number): { major: Unit; minor: Unit; name: string } {
-  if (ppd >= 16) return { major: 'month', minor: 'day', name: 'Days' };
-  if (ppd >= 4.5) return { major: 'month', minor: 'week', name: 'Weeks' };
-  if (ppd >= 1.4) return { major: 'quarter', minor: 'month', name: 'Months' };
-  if (ppd >= 0.4) return { major: 'year', minor: 'quarter', name: 'Quarters' };
-  return { major: 'year', minor: 'year', name: 'Years' };
+/**
+ * Three-line timescale (P6 "Three Lines"): Year / Month / Day at day zoom. When squeezed, the lower
+ * lines switch to coarser units so labels stay readable.
+ */
+export function scaleFor(ppd: number): { tiers: Unit[]; name: string } {
+  if (ppd >= 16) return { tiers: ['year', 'month', 'day'], name: 'Days' };
+  if (ppd >= 4.5) return { tiers: ['year', 'month', 'week'], name: 'Weeks' };
+  if (ppd >= 1.4) return { tiers: ['year', 'quarter', 'month'], name: 'Months' };
+  if (ppd >= 0.4) return { tiers: ['year', 'quarter', 'month'], name: 'Quarters' };
+  return { tiers: ['year', 'quarter'], name: 'Years' };
 }
 function unitStart(t: number, u: Unit): number {
   const d = new Date(t * 60000);
@@ -79,6 +84,10 @@ function unitNext(t: number, u: Unit): number {
   }
 }
 function unitLabel(t: number, u: Unit, w: number, major: boolean): string {
+  if (u === 'month' && !major) {
+    const m = new Date(t * 60000).getUTCMonth();
+    return w >= 26 ? MON[m] : w >= 9 ? MON[m].slice(0, 1) : '';
+  }
   const d = new Date(t * 60000);
   const y = d.getUTCFullYear();
   const m = d.getUTCMonth();
@@ -91,9 +100,9 @@ function unitLabel(t: number, u: Unit, w: number, major: boolean): string {
       if (major) return w >= 70 ? `${MON[m]} ${y}` : `${MON[m]} ${String(y).slice(2)}`;
       return w >= 26 ? MON[m] : MON[m].slice(0, 1);
     case 'quarter':
-      return major || w >= 50 ? `Q${Math.floor(m / 3) + 1} ${y}` : `Q${Math.floor(m / 3) + 1}`;
+      return major ? `Q${Math.floor(m / 3) + 1} ${y}` : w >= 16 ? `Q${Math.floor(m / 3) + 1}` : '';
     case 'year':
-      return w >= 34 ? String(y) : `'${String(y).slice(2)}`;
+      return w >= 34 ? String(y) : w >= 16 ? `'${String(y).slice(2)}` : '';
   }
 }
 function ticks(from: number, to: number, u: Unit) {
@@ -123,8 +132,8 @@ export const Gantt = memo(function Gantt(p: GanttProps) {
   // ---- timescale ----
   const sc = scaleFor(ppd);
   const px = (t: number) => ((t - from) / DAY) * ppd;
-  const major = ticks(from, to, sc.major).map((k) => ({ x: px(k.t), w: px(k.e) - px(k.t), t: k.t }));
-  const minor = sc.minor === sc.major ? [] : ticks(from, to, sc.minor).map((k) => ({ x: px(k.t), w: px(k.e) - px(k.t), t: k.t }));
+  const lowest = sc.tiers[sc.tiers.length - 1];
+  const gridTicks = ticks(from, to, lowest).map((k) => ({ x: px(k.t), w: px(k.e) - px(k.t), t: k.t }));
   const shade: number[] = [];
   if (p.calendar && ppd >= 3) for (let t = Math.floor(from / DAY) * DAY; t < to; t += DAY) if (intervalsFor(p.calendar, t).length === 0) shade.push(px(t));
 
@@ -369,35 +378,12 @@ export const Gantt = memo(function Gantt(p: GanttProps) {
     }
 
   const spotX = bars.spotlight && p.spotlightUntil ? x(p.spotlightUntil) : null;
-  const gridLines = minor.length && minor[0].w >= 6 ? minor : major;
+  const gridLines = gridTicks.length && gridTicks[0].w >= 6 ? gridTicks : ticks(from, to, sc.tiers[Math.max(0, sc.tiers.length - 2)]).map((k) => ({ x: px(k.t), w: 0, t: k.t }));
 
   return (
     <div className="gantt" style={{ width }}>
       <div className="hdr" title="Drag left or right to zoom the timescale (Ctrl + mouse wheel also zooms)">
-        <svg ref={hdrRef} width={width} height={HDR} onMouseDown={startZoom} style={{ cursor: 'ew-resize', display: 'block' }}>
-          {major.map((m, i) => (
-            <g key={i}>
-              <line x1={m.x} x2={m.x} y1={0} y2={minor.length ? 24 : HDR} stroke="#c8ced8" />
-              {m.w > 14 && (
-                <text x={Math.max(m.x, 0) + 4} y={minor.length ? 17 : 30} style={{ fontWeight: 600 }}>
-                  {unitLabel(m.t, sc.major, m.w, true)}
-                </text>
-              )}
-            </g>
-          ))}
-          {minor.length > 0 && <line x1={0} x2={width} y1={24} y2={24} stroke="#c8ced8" />}
-          {minor.map((m, i) => (
-            <g key={i}>
-              <line x1={m.x} x2={m.x} y1={24} y2={HDR} stroke="#dde1e8" />
-              {m.w >= 12 && (
-                <text x={m.x + (sc.minor === 'day' ? m.w / 2 : 3)} y={40} fill="#6b7486" textAnchor={sc.minor === 'day' ? 'middle' : 'start'}>
-                  {unitLabel(m.t, sc.minor, m.w, false)}
-                </text>
-              )}
-            </g>
-          ))}
-          <line x1={dd} x2={dd} y1={0} y2={HDR} stroke="#2f6fb1" strokeWidth={1.5} strokeDasharray="6 3" />
-        </svg>
+        <TimeHeader svgRef={hdrRef} from={from} to={to} ppd={ppd} width={width} dd={dd} tiers={sc.tiers} onMouseDown={startZoom} pane={p.pane} />
       </div>
       <svg ref={svgRef} width={width} height={height} style={{ display: 'block' }} className={drag ? 'dragging' : undefined}>
         <defs>
@@ -441,3 +427,68 @@ export const Gantt = memo(function Gantt(p: GanttProps) {
     </div>
   );
 });
+
+/** Three-line timescale header. Re-renders on horizontal scroll only (not the whole chart) so the
+ * labels of long units (a year at day zoom is ~9000px wide) stay visible at the left edge. */
+function TimeHeader(p: { svgRef: React.RefObject<SVGSVGElement>; from: number; to: number; ppd: number; width: number; dd: number; tiers: Unit[]; onMouseDown: (e: React.MouseEvent) => void; pane?: React.RefObject<HTMLDivElement> }) {
+  const [view, setView] = useState({ left: 0, w: 4000 });
+  useEffect(() => {
+    const el = p.pane?.current;
+    if (!el) return;
+    let raf = 0;
+    const on = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => setView({ left: el.scrollLeft, w: el.clientWidth }));
+    };
+    on();
+    el.addEventListener('scroll', on, { passive: true });
+    window.addEventListener('resize', on);
+    return () => {
+      el.removeEventListener('scroll', on);
+      window.removeEventListener('resize', on);
+      cancelAnimationFrame(raf);
+    };
+  }, [p.pane]);
+  const px = (t: number) => ((t - p.from) / DAY) * p.ppd;
+  // only draw what is on screen (+ a margin): keeps day-level scales fast on long timelines
+  const vFrom = p.from + ((view.left - 400) / p.ppd) * DAY;
+  const vTo = p.from + ((view.left + view.w + 400) / p.ppd) * DAY;
+  const n = p.tiers.length;
+  const rowH = HDR / n;
+  return (
+    <svg ref={p.svgRef} width={p.width} height={HDR} onMouseDown={p.onMouseDown} style={{ cursor: 'ew-resize', display: 'block' }}>
+      {p.tiers.map((u, row) => {
+        const y0 = row * rowH;
+        const isLow = row === n - 1;
+        return (
+          <g key={row}>
+            {row > 0 && <line x1={0} x2={p.width} y1={y0} y2={y0} stroke="#c8ced8" />}
+            {ticks(Math.max(p.from, vFrom), Math.min(p.to, vTo), u).map((k, i) => {
+              const x = px(k.t);
+              const w = px(k.e) - x;
+              const lx = row < n - 1 ? Math.max(x, view.left) : x; // sticky labels for year / month
+              const label = unitLabel(k.t, u, row < n - 1 ? Math.min(w, x + w - lx) : w, false);
+              return (
+                <g key={i}>
+                  <line x1={x} x2={x} y1={y0} y2={y0 + rowH} stroke={isLow ? '#dde1e8' : '#c8ced8'} />
+                  {label && w >= 9 && (
+                    <text
+                      x={u === 'day' ? x + w / 2 : lx + 3}
+                      y={y0 + rowH - 5}
+                      textAnchor={u === 'day' ? 'middle' : 'start'}
+                      fill={isLow ? '#6b7486' : '#1d2433'}
+                      style={{ fontWeight: row === 0 ? 700 : row < n - 1 ? 600 : 400 }}
+                    >
+                      {label}
+                    </text>
+                  )}
+                </g>
+              );
+            })}
+          </g>
+        );
+      })}
+      <line x1={p.dd} x2={p.dd} y1={0} y2={HDR} stroke="#2f6fb1" strokeWidth={1.5} strokeDasharray="6 3" />
+    </svg>
+  );
+}

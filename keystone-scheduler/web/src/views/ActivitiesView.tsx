@@ -8,6 +8,7 @@ import {
   editorInitial,
   getEditor,
   schedule,
+  summarizeField,
   type Editor,
   type RelType,
   fieldValue,
@@ -120,11 +121,26 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
       setSaving(false);
     }
   }, [notify]);
+  // ---------- undo / redo (Ctrl+Z / Ctrl+Y) ----------
+  const undoStack = useRef<{ p: Project; tag?: string; t: number }[]>([]);
+  const redoStack = useRef<Project[]>([]);
+  const pushHistory = (prev: Project, tag?: string) => {
+    const top = undoStack.current[undoStack.current.length - 1];
+    const now = Date.now();
+    // typing into the same field of the same activity is one undo step
+    if (tag && top && top.tag === tag && now - top.t < 2000) top.t = now;
+    else {
+      undoStack.current.push({ p: prev, tag, t: now });
+      if (undoStack.current.length > 200) undoStack.current.shift();
+    }
+    redoStack.current = [];
+  };
   const setProject = useCallback(
-    (fn: (p: Project) => Project) => {
+    (fn: (p: Project) => Project, opts: { history?: boolean; tag?: string } = {}) => {
       setProjectState((cur) => {
         if (!cur) return cur;
         const next = fn(cur);
+        if (next !== cur && opts.history !== false) pushHistory(cur, opts.tag);
         latest.current = next;
         dirty.current = true;
         window.clearTimeout(saveTimer.current);
@@ -136,10 +152,12 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
   );
   useEffect(() => () => void flush(), [flush]);
   const updateAct = useCallback(
-    (id: string, patch: Partial<Activity>) => setProject((p) => ({ ...p, activities: p.activities.map((a) => (a.id === id ? { ...a, ...patch } : a)) })),
+    (id: string, patch: Partial<Activity>) =>
+      setProject((p) => ({ ...p, activities: p.activities.map((a) => (a.id === id ? { ...a, ...patch } : a)) }), { tag: `${id}:${Object.keys(patch).sort().join(',')}` }),
     [setProject],
   );
   const replaceProject = (p: Project) => {
+    if (latest.current) pushHistory(latest.current);
     latest.current = p;
     setProjectState(p);
     props.onChanged();
@@ -150,7 +168,26 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
     const l = project?.workingLayout;
     return l ? { ...DEFAULT_LAYOUT, ...l, bars: { ...DEFAULT_LAYOUT.bars, ...l.bars } } : DEFAULT_LAYOUT;
   }, [project?.workingLayout]);
-  const setLayout = (patch: Partial<Layout>) => setProject((p) => ({ ...p, workingLayout: { ...layout, ...patch } }));
+  const setLayout = (patch: Partial<Layout>) => setProject((p) => ({ ...p, workingLayout: { ...layout, ...patch } }), { history: false });
+  /** restore a history snapshot but keep the current view (layout, filters) – P6 does not undo view changes */
+  const applyHistory = (snap: Project, cur: Project) =>
+    setProject(() => ({ ...snap, workingLayout: cur.workingLayout, layouts: cur.layouts, activeLayoutId: cur.activeLayoutId, filters: cur.filters }), { history: false });
+  const undo = () => {
+    const cur = latest.current;
+    const e = undoStack.current.pop();
+    if (!cur || !e) return notify('Nothing to undo');
+    redoStack.current.push(cur);
+    applyHistory(e.p, cur);
+    setEditing(null);
+  };
+  const redo = () => {
+    const cur = latest.current;
+    const n = redoStack.current.pop();
+    if (!cur || !n) return notify('Nothing to redo');
+    undoStack.current.push({ p: cur, t: 0 });
+    applyHistory(n, cur);
+    setEditing(null);
+  };
 
   // ---------- field context ----------
   const ctx = useMemo(() => (project ? makeFieldCtx({ project, calendars, baselines, resources: props.resources }) : null), [project, calendars, baselines, props.resources]);
@@ -242,8 +279,10 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
     return out;
   }, [project, ctx, layout, collapsed, search]);
 
-  // ---------- timescale range ----------
-  const range = useMemo(() => {
+  // ---------- timescale range: project dates + padding, extended without limit as you scroll ----------
+  const [extend, setExtend] = useState({ left: 0, right: 0 }); // extra days added at each end
+  const pendingShift = useRef(0);
+  const baseRange = useMemo(() => {
     if (!project) return { from: 0, to: 0 };
     const ts: number[] = [toMin(project.dataDate), toMin(project.plannedStart)];
     for (const a of project.activities) {
@@ -257,8 +296,12 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
           if (x.start) ts.push(toMin(x.start));
           if (x.finish) ts.push(toMin(x.finish));
         }
-    return { from: Math.min(...ts) - 7 * 1440, to: Math.max(...ts) + 30 * 1440 };
+    return { from: Math.min(...ts) - 60 * 1440, to: Math.max(...ts) + 120 * 1440 };
   }, [project, baselines]);
+  const range = useMemo(
+    () => ({ from: Math.floor((baseRange.from - extend.left * 1440) / 1440) * 1440, to: baseRange.to + extend.right * 1440 }),
+    [baseRange, extend],
+  );
 
   // ---------- actions ----------
   const selectedAct = project && sel?.kind === 'act' ? project.activities.find((a) => a.id === sel.id) || null : null;
@@ -334,45 +377,16 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
     }
     downloadBytes(`${project.code.replace(/[^\w.-]/g, '_')}-activities.xlsx`, buildXlsx(project.code, header, data, cols.map((c) => c.width), bold));
   };
+  /** WBS / group band value: roll-up of every activity below it (engine summarizeField) */
   const groupCell = (f: FieldDef, r: Extract<Row, { kind: 'group' }>, raw = false): string | number | Date | null => {
     if (!ctx) return null;
-    if (START_KEYS.has(f.key) || FINISH_KEYS.has(f.key)) {
-      let best: string | null = null;
-      for (const a of r.acts) {
-        const v = fieldValue(f, a, ctx) as string | null;
-        if (v && (!best || (START_KEYS.has(f.key) ? v < best : v > best))) best = v;
-      }
-      return raw ? (best ? new Date(toMin(best) * 60000) : null) : fmtDate(best);
-    }
-    if (f.key === 'tf') {
-      const v = r.acts.map((a) => a.totalFloat).filter((x): x is number => x != null);
-      if (!v.length) return null;
-      const d = round(Math.min(...v) / (ctx.defCal?.hoursPerDay || 8), 2);
-      return raw ? d : String(d);
-    }
-    if (f.key === 'od' && r.start && r.finish) {
-      const d = round(workBetween(ctx.defCal, toMin(r.start), toMin(r.finish)) / 60 / (ctx.defCal?.hoursPerDay || 8), 1);
-      return raw ? d : String(d);
-    }
-    if (f.type === 'cost' || f.type === 'units') {
-      const s = r.acts.reduce((t, a) => t + ((fieldValue(f, a, ctx) as number) || 0), 0);
-      return raw ? s : fmtField(f, s, 8, project?.currency || '');
-    }
-    if (f.key === 'pct' || f.key === 'perfPct') {
-      // budget-weighted (cost) or duration-weighted activity % complete
-      let w = 0;
-      let s = 0;
-      for (const a of r.acts) {
-        const wt = ctx.costs(a.id).budget || a.originalDuration || 0;
-        w += wt;
-        s += wt * percentComplete(a, project!);
-      }
-      const v = w ? s / w : null;
-      return raw ? v : v == null ? '' : `${round(v, 1)}%`;
-    }
-    return null;
+    if (f.key === 'wbsCode' && r.node) return r.node.code;
+    if (f.key === 'wbsName' && r.node) return r.node.name;
+    const v = summarizeField(f, r.acts, ctx);
+    const hpd = ctx.defCal?.hoursPerDay || 8;
+    if (raw) return excelValue(f, v, hpd);
+    return fmtField(f, v, hpd, project?.currency || '');
   };
-
   // ---------- keyboard: F9, Insert/Delete, cell cursor, F2 / typing to edit ----------
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -383,6 +397,14 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
         return;
       }
       if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || dialog || editing) return;
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z')) {
+        e.preventDefault();
+        return e.shiftKey ? redo() : undo();
+      }
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'y' || e.key === 'Y')) {
+        e.preventDefault();
+        return redo();
+      }
       if (e.key === 'Insert') return addActivity();
       if (e.key === 'Delete') return del();
       if (!cell || !project) return;
@@ -563,6 +585,16 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
     const l = leftRef.current;
     const r = rightRef.current;
     if (l && r && l.scrollTop !== r.scrollTop) l.scrollTop = r.scrollTop;
+    if (!r || zoomAnchor.current) return;
+    // unlimited timeline: add time at whichever end the user scrolls towards
+    const p = ppdRef.current;
+    const chunk = Math.ceil(Math.max(180, (r.clientWidth * 3) / p)); // days
+    if (r.scrollLeft < 200 && pendingShift.current === 0) {
+      pendingShift.current = chunk * p;
+      setExtend((e) => ({ ...e, left: e.left + chunk }));
+    } else if (r.scrollLeft + r.clientWidth > r.scrollWidth - 200) {
+      setExtend((e) => ({ ...e, right: e.right + chunk }));
+    }
   };
   const startDivider = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -589,7 +621,16 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
   useLayoutEffect(() => {
     const a = zoomAnchor.current;
     const el = rightRef.current;
-    if (!a || !el) return;
+    if (!el) return;
+    if (!a) {
+      // time was added on the left: keep the same dates in view
+      if (pendingShift.current) {
+        el.scrollLeft += pendingShift.current;
+        pendingShift.current = 0;
+      }
+      return;
+    }
+    pendingShift.current = 0;
     const r = el.getBoundingClientRect();
     el.scrollLeft = Math.max(0, ((a.time - range.from) / 1440) * effPpd - (a.clientX - r.left));
     if (ppdLive == null) zoomAnchor.current = null;
@@ -708,6 +749,9 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
           ]}
         />
         <div className="sep" />
+        <button className="btn" onClick={undo} disabled={!undoStack.current.length} title={`Undo (Ctrl+Z)${undoStack.current.length ? ` – ${undoStack.current.length} step(s)` : ''}`}>↶ Undo</button>
+        <button className="btn" onClick={redo} disabled={!redoStack.current.length} title="Redo (Ctrl+Y)">↷ Redo</button>
+        <div className="sep" />
         <button className="btn" onClick={addActivity}>+ Activity<span className="kbd">Ins</span></button>
         <button className="btn" onClick={addWbs}>+ WBS</button>
         <button className="btn danger" disabled={!sel} onClick={del}>Delete</button>
@@ -824,7 +868,10 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
                         ) : (
                           `${r.node!.name}  (${r.acts.length})`
                         );
-                      else v = groupCell(c.f, r) as React.ReactNode;
+                      else {
+                        const gv = groupCell(c.f, r) as string | null;
+                        v = gv && /^-\d/.test(gv) ? <span className="neg">{gv}</span> : gv;
+                      }
                       return (
                         <div key={c.key} className={c.f.type !== 'text' && c.f.type !== 'date' ? 'num' : ''} style={{ width: widthOf(c) }} onDoubleClick={() => isWbs && (c.key === 'code' || c.key === 'name') && setEditing({ id: r.id, k: c.key })}>
                           {v}
@@ -909,6 +956,7 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
             onBarEdit={(id, key, date) => commitCell(id, key, date)}
             onLink={addLink}
             minWidth={paneW}
+            pane={rightRef}
           />
           <div style={{ height: ROW * 2 }} />
         </div>
@@ -953,7 +1001,7 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
           ctx={ctx}
           onClose={() => setDialog(null)}
           onApply={(ids, match, userFilters) => {
-            setProject((p) => ({ ...p, filters: userFilters, workingLayout: { ...layout, filterIds: ids, filterMatch: match } }));
+            setProject((p) => ({ ...p, filters: userFilters, workingLayout: { ...layout, filterIds: ids, filterMatch: match } }), { history: false });
             setDialog(null);
           }}
         />
@@ -965,7 +1013,7 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
           current={layout}
           onClose={() => setDialog(null)}
           onOpen={(l) => setLayout(l)}
-          onSave={(layouts, activeId) => setProject((p) => ({ ...p, layouts, activeLayoutId: activeId }))}
+          onSave={(layouts, activeId) => setProject((p) => ({ ...p, layouts, activeLayoutId: activeId }), { history: false })}
         />
       )}
       {dialog === 'codes' && <CodesDialog project={project} onClose={() => setDialog(null)} onSave={(t) => (setProject((p) => ({ ...p, codeTypes: t })), setDialog(null))} />}

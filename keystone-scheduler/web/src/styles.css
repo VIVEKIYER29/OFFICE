@@ -75,7 +75,7 @@ table.dt input.in, table.dt select.in { width: 100%; padding: 2px 4px; }
 .sheet { flex: 1; min-height: 0; overflow: auto; position: relative; background: #fff; }
 .sheet-inner { display: flex; width: max-content; min-width: 100%; }
 .grid { position: relative; background: #fff; flex: none; }
-.grid .hdr, .gantt .hdr { position: sticky; top: 0; z-index: 4; background: #eef1f5; height: 48px; border-bottom: 1px solid var(--line); }
+.grid .hdr, .gantt .hdr { position: sticky; top: 0; z-index: 4; background: #eef1f5; height: 54px; border-bottom: 1px solid var(--line); }
 .grid .hdr { display: flex; }
 .grid .hdr div { padding: 4px 6px; font-weight: 600; font-size: 11px; border-right: 1px solid var(--line); display: flex; align-items: flex-end; line-height: 1.15; overflow: hidden; }
 .grid .r { display: flex; height: var(--row); border-bottom: 1px solid var(--line-soft); cursor: default; }

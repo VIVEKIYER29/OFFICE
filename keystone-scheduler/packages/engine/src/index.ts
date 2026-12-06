@@ -13,3 +13,4 @@ export * from './level';
 export * from './paths';
 export * from './compare';
 export * from './edit';
+export * from './rollup';
