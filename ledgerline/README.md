@@ -32,7 +32,9 @@ Undo / redo (Ctrl+Z / Ctrl+Y) covers every change. A sample marine estimate with
 
 **In the browser (GitHub Pages).** Once Pages is switched on for this repository (Settings → Pages → Source: *GitHub Actions*), every push to `main` that touches `ledgerline/` tests, builds and publishes the app at `https://<user>.github.io/<repo>/`.
 
-**On your computer.**
+**As one offline file.** `npm run build:single` makes `dist-single/Ledgerline.html` — a single file that opens by double-click in Chrome or Edge, with no installation or internet needed.
+
+**On your computer (development).**
 
 ```bash
 cd ledgerline

@@ -8,12 +8,17 @@ import { Cell, DeleteButton, Field, fq, Head, Sel, useModel, useNotify, useUpdat
 type Tool = "cal" | "len" | "area" | "count" | null;
 type Pt = { x: number; y: number };
 const PDF_SCALE = 2;
+let workerUrl = "";
 
 async function renderSource(blob: Blob, page: number): Promise<{ canvas: HTMLCanvasElement; pages: number }> {
   if (blob.type === "application/pdf") {
     const pdfjs = await import("pdfjs-dist");
-    const worker = (await import("pdfjs-dist/build/pdf.worker.min.js?url")).default;
-    pdfjs.GlobalWorkerOptions.workerSrc = worker;
+    if (!workerUrl) {
+      // worker code is bundled as text so the app also runs from a single offline HTML file
+      const code = (await import("pdfjs-dist/build/pdf.worker.min.js?raw")).default;
+      workerUrl = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+    }
+    pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
     const doc = await pdfjs.getDocument({ data: new Uint8Array(await blob.arrayBuffer()), isEvalSupported: false }).promise;
     const pg = await doc.getPage(Math.min(Math.max(1, page), doc.numPages));
     const vp = pg.getViewport({ scale: PDF_SCALE });
