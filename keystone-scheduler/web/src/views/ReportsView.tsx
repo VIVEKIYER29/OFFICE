@@ -1,10 +1,13 @@
 import { Fragment, useEffect, useState } from 'react';
-import type { CheckResult, LogEntry, Project } from '@keystone/engine';
+import type { Calendar, CheckResult, LogEntry, Project } from '@keystone/engine';
+import { ClaimDigger, FloatPathsReport, PeriodPerformanceReport, WindowsAnalysisReport } from './analysisReports';
 import { api } from '../api';
 import type { Notify } from '../App';
 import { fmtDate, round } from '../util';
 
-export function ReportsView(props: { projectId: string; notify: Notify }) {
+type RTab = 'quality' | 'compare' | 'windows' | 'periods' | 'paths';
+export function ReportsView(props: { projectId: string; calendars: Calendar[]; notify: Notify }) {
+  const [tab, setTab] = useState<RTab>('quality');
   const [checks, setChecks] = useState<CheckResult[]>([]);
   const [log, setLog] = useState<LogEntry[]>([]);
   const [p, setP] = useState<Project | null>(null);
@@ -20,12 +23,19 @@ export function ReportsView(props: { projectId: string; notify: Notify }) {
   return (
     <>
       <div className="toolbar">
-        <b>Schedule Quality & Reports</b>
-        <span className="muted">Run Schedule (F9) first so the checks use current dates and float.</span>
+        {([['quality', 'Schedule Quality'], ['compare', 'Claim Digger'], ['windows', 'Windows Analysis'], ['periods', 'Period Performance'], ['paths', 'Float Paths']] as [RTab, string][]).map(([k, l]) => (
+          <button key={k} className={'btn' + (tab === k ? ' on' : '')} onClick={() => setTab(k)}>{l}</button>
+        ))}
         <div className="grow" />
         <button className="btn" onClick={() => window.print()}>Print</button>
       </div>
       <div className="page">
+        {p && tab === 'compare' && <ClaimDigger project={p} calendars={props.calendars} notify={props.notify} />}
+        {p && tab === 'windows' && <WindowsAnalysisReport project={p} calendars={props.calendars} notify={props.notify} />}
+        {p && tab === 'periods' && <PeriodPerformanceReport project={p} />}
+        {p && tab === 'paths' && <FloatPathsReport project={p} />}
+        {tab === 'quality' && <>
+        <p className="muted" style={{ marginTop: 0 }}>Run Schedule (F9) first so the checks use current dates and float.</p>
         <div className="card" style={{ padding: 0 }}>
           <h3 style={{ padding: '12px 12px 0' }}>DCMA 14-Point Assessment</h3>
           <table className="dt">
@@ -84,6 +94,7 @@ export function ReportsView(props: { projectId: string; notify: Notify }) {
             {!log.length && <li className="muted">Not scheduled yet.</li>}
           </ul>
         </div>
+        </>}
       </div>
     </>
   );

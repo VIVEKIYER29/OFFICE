@@ -1,4 +1,8 @@
 import type {
+  ActivityCodeType,
+  CostAccount,
+  Expense,
+  UdfDef,
   Activity,
   ActivityType,
   Assignment,
@@ -175,6 +179,15 @@ const CS: Record<string, ConstraintType> = {
 };
 const CP: Record<string, PercentCompleteType> = { CP_Drtn: 'Duration', CP_Phys: 'Physical', CP_Units: 'Units' };
 const RT: Record<string, ResourceType> = { RT_Labor: 'Labor', RT_Equip: 'Nonlabor', RT_Mat: 'Material' };
+const UDF_T: Record<string, UdfDef['dataType']> = {
+  FT_TEXT: 'Text',
+  FT_INT: 'Number',
+  FT_FLOAT_2_DECIMALS: 'Number',
+  FT_MONEY: 'Cost',
+  FT_START_DATE: 'Date',
+  FT_END_DATE: 'Date',
+  FT_STATICTYPE: 'Indicator',
+};
 const inv = <T extends string>(o: Record<string, T>) => Object.fromEntries(Object.entries(o).map(([k, v]) => [v, k])) as Record<T, string>;
 
 export interface XerImport {
@@ -287,6 +300,76 @@ export function importXer(text: string): XerImport {
           };
         });
       const dd = xerDate(pr.last_recalc_date) || xerDate(pr.plan_start_date)!;
+      const actById = new Map(activities.map((a) => [a.id, a]));
+      const tid = (x: string) => `xer-task-${x}`;
+
+      // ---- activity codes (project and global code types used by this project) ----
+      const taskActv = rows('TASKACTV').filter((r) => actById.has(tid(r.task_id)));
+      const usedTypes = new Set(taskActv.map((r) => r.actv_code_type_id));
+      const codeTypes: ActivityCodeType[] = rows('ACTVTYPE')
+        .filter((t) => t.proj_id === pid || usedTypes.has(t.actv_code_type_id))
+        .map((t) => ({
+          id: `xer-actvtype-${t.actv_code_type_id}`,
+          name: t.actv_code_type,
+          values: rows('ACTVCODE')
+            .filter((v) => v.actv_code_type_id === t.actv_code_type_id)
+            .sort((a, b) => num(a.seq_num) - num(b.seq_num))
+            .map((v) => ({
+              id: `xer-actvcode-${v.actv_code_id}`,
+              code: v.short_name,
+              description: v.actv_code_name,
+              parentId: v.parent_actv_code_id ? `xer-actvcode-${v.parent_actv_code_id}` : null,
+              color: v.color ? `#${Number(v.color).toString(16).padStart(6, '0')}` : undefined,
+            })),
+        }));
+      for (const r of taskActv) {
+        const a = actById.get(tid(r.task_id))!;
+        a.codes = { ...(a.codes || {}), [`xer-actvtype-${r.actv_code_type_id}`]: `xer-actvcode-${r.actv_code_id}` };
+      }
+
+      // ---- user defined fields on activities ----
+      const udfVals = rows('UDFVALUE').filter((r) => actById.has(tid(r.fk_id)));
+      const udfUsed = new Set(udfVals.map((r) => r.udf_type_id));
+      const udfs: UdfDef[] = rows('UDFTYPE')
+        .filter((u) => u.table_name === 'TASK' && udfUsed.has(u.udf_type_id))
+        .map((u) => ({ id: `xer-udf-${u.udf_type_id}`, name: u.udf_type_label || u.udf_type_name, dataType: UDF_T[u.logical_data_type] || 'Text' }));
+      const udfType = new Map(udfs.map((u) => [u.id, u.dataType]));
+      for (const r of udfVals) {
+        const a = actById.get(tid(r.fk_id))!;
+        const id = `xer-udf-${r.udf_type_id}`;
+        const t = udfType.get(id);
+        if (!t) continue;
+        const v = t === 'Number' || t === 'Cost' ? num(r.udf_number) : t === 'Date' ? xerDate(r.udf_date) : r.udf_text || r.udf_code_id || '';
+        a.udf = { ...(a.udf || {}), [id]: v };
+      }
+
+      // ---- steps ----
+      for (const r of rows('TASKPROC').filter((x) => actById.has(tid(x.task_id))).sort((x, y) => num(x.seq_num) - num(y.seq_num))) {
+        const a = actById.get(tid(r.task_id))!;
+        a.steps = [
+          ...(a.steps || []),
+          { id: `xer-step-${r.proc_id}`, name: r.proc_name, weight: num(r.proc_wt) || 1, percentComplete: r.complete_flag === 'Y' ? 100 : num(r.complete_pct) },
+        ];
+      }
+
+      // ---- expenses & cost accounts ----
+      const expenses: Expense[] = rows('PROJCOST')
+        .filter((r) => actById.has(tid(r.task_id)))
+        .map((r) => ({
+          id: `xer-cost-${r.cost_item_id}`,
+          activityId: tid(r.task_id),
+          name: r.cost_name,
+          costAccountId: r.acct_id ? `xer-acct-${r.acct_id}` : null,
+          budgetCost: num(r.target_cost),
+          actualCost: num(r.act_cost),
+          remainingCost: num(r.remain_cost),
+        }));
+      const costAccounts: CostAccount[] = rows('ACCOUNT').map((r) => ({
+        id: `xer-acct-${r.acct_id}`,
+        code: r.acct_short_name,
+        name: r.acct_name,
+        parentId: r.parent_acct_id ? `xer-acct-${r.parent_acct_id}` : null,
+      }));
       return {
         id: `xer-proj-${pid}`,
         code: pr.proj_short_name,
@@ -302,6 +385,10 @@ export function importXer(text: string): XerImport {
         scheduleOptions: { ...DEFAULT_SCHEDULE_OPTIONS },
         baselineId: null,
         scheduledFinish: xerDate(pr.scd_end_date),
+        codeTypes,
+        udfs,
+        expenses,
+        costAccounts,
       } satisfies Project;
     });
   return { projects, calendars, resources, warnings };
@@ -360,6 +447,51 @@ export function exportXer(p: Project, calendars: Calendar[], resources: Resource
     p.relationships.map((r, i) => ({ task_pred_id: 50001 + i, task_id: taskId.get(r.succId), pred_task_id: taskId.get(r.predId), proj_id: PROJ, pred_proj_id: PROJ, pred_type: 'PR_' + r.type, lag_hr_cnt: r.lag })));
   table('TASKRSRC', ['taskrsrc_id', 'task_id', 'proj_id', 'rsrc_id', 'remain_qty', 'target_qty', 'act_reg_qty', 'cost_per_qty', 'target_cost', 'act_reg_cost', 'remain_cost', 'rsrc_type'],
     p.assignments.map((x, i) => ({ taskrsrc_id: 60001 + i, task_id: taskId.get(x.activityId), proj_id: PROJ, rsrc_id: rsrcId.get(x.resourceId), remain_qty: x.remainingUnits, target_qty: x.budgetedUnits, act_reg_qty: x.actualUnits, cost_per_qty: x.pricePerUnit, target_cost: x.budgetedUnits * x.pricePerUnit, act_reg_cost: x.actualUnits * x.pricePerUnit, remain_cost: x.remainingUnits * x.pricePerUnit, rsrc_type: inv(RT)[usedRes.find((r) => r.id === x.resourceId)?.type ?? 'Labor'] })));
+
+  // ---- activity codes ----
+  const codeTypes = p.codeTypes || [];
+  const typeId = idx(codeTypes, 7001);
+  const allValues = codeTypes.flatMap((t) => t.values.map((v, i) => ({ t, v, i })));
+  const valId = new Map(allValues.map((x, i) => [x.v.id, String(8001 + i)]));
+  if (codeTypes.length) {
+    table('ACTVTYPE', ['actv_code_type_id', 'actv_short_len', 'seq_num', 'actv_code_type', 'proj_id', 'actv_code_type_scope'],
+      codeTypes.map((t, i) => ({ actv_code_type_id: typeId.get(t.id), actv_short_len: 20, seq_num: i * 10, actv_code_type: t.name, proj_id: PROJ, actv_code_type_scope: 'AS_Project' })));
+    table('ACTVCODE', ['actv_code_id', 'parent_actv_code_id', 'actv_code_type_id', 'actv_code_name', 'short_name', 'seq_num', 'color'],
+      allValues.map(({ t, v, i }) => ({ actv_code_id: valId.get(v.id), parent_actv_code_id: v.parentId ? valId.get(v.parentId) : '', actv_code_type_id: typeId.get(t.id), actv_code_name: v.description, short_name: v.code, seq_num: i * 10, color: v.color ? parseInt(v.color.slice(1), 16) : '' })));
+    const ta: Record<string, string | undefined>[] = [];
+    for (const a of p.activities) for (const [t, v] of Object.entries(a.codes || {})) if (typeId.has(t) && valId.has(v)) ta.push({ task_id: taskId.get(a.id), actv_code_type_id: typeId.get(t), actv_code_id: valId.get(v), proj_id: PROJ });
+    table('TASKACTV', ['task_id', 'actv_code_type_id', 'actv_code_id', 'proj_id'], ta);
+  }
+  // ---- UDFs (formula UDFs are calculated, not exported) ----
+  const udfs = (p.udfs || []).filter((u) => u.dataType !== 'Formula');
+  if (udfs.length) {
+    const uId = idx(udfs, 9001);
+    table('UDFTYPE', ['udf_type_id', 'table_name', 'udf_type_name', 'udf_type_label', 'logical_data_type'],
+      udfs.map((u) => ({ udf_type_id: uId.get(u.id), table_name: 'TASK', udf_type_name: 'user_field_' + uId.get(u.id), udf_type_label: u.name, logical_data_type: inv(UDF_T)[u.dataType] })));
+    const uv: Record<string, string | number | undefined>[] = [];
+    for (const a of p.activities)
+      for (const u of udfs) {
+        const v = a.udf?.[u.id];
+        if (v == null || v === '') continue;
+        uv.push({ udf_type_id: uId.get(u.id), fk_id: taskId.get(a.id), proj_id: PROJ, udf_date: u.dataType === 'Date' ? toXerDate(String(v)) : '', udf_number: u.dataType === 'Number' || u.dataType === 'Cost' ? Number(v) : '', udf_text: u.dataType === 'Text' || u.dataType === 'Indicator' ? String(v) : '' });
+      }
+    table('UDFVALUE', ['udf_type_id', 'fk_id', 'proj_id', 'udf_date', 'udf_number', 'udf_text'], uv);
+  }
+  // ---- steps ----
+  const steps = p.activities.flatMap((a) => (a.steps || []).map((st, i) => ({ a, st, i })));
+  if (steps.length)
+    table('TASKPROC', ['proc_id', 'task_id', 'proj_id', 'seq_num', 'proc_name', 'complete_flag', 'proc_wt', 'complete_pct'],
+      steps.map(({ a, st, i }, k) => ({ proc_id: 70001 + k, task_id: taskId.get(a.id), proj_id: PROJ, seq_num: i * 10, proc_name: st.name, complete_flag: st.percentComplete >= 100 ? 'Y' : 'N', proc_wt: st.weight, complete_pct: st.percentComplete })));
+  // ---- cost accounts & expenses ----
+  const accts = p.costAccounts || [];
+  const aId = idx(accts, 5001);
+  if (accts.length)
+    table('ACCOUNT', ['acct_id', 'parent_acct_id', 'acct_seq_num', 'acct_name', 'acct_short_name'],
+      accts.map((x, i) => ({ acct_id: aId.get(x.id), parent_acct_id: x.parentId ? aId.get(x.parentId) : '', acct_seq_num: i * 10, acct_name: x.name, acct_short_name: x.code })));
+  const ex = (p.expenses || []).filter((x) => taskId.has(x.activityId));
+  if (ex.length)
+    table('PROJCOST', ['cost_item_id', 'acct_id', 'proj_id', 'task_id', 'cost_name', 'target_cost', 'act_cost', 'remain_cost', 'cost_load_type'],
+      ex.map((x, i) => ({ cost_item_id: 80001 + i, acct_id: x.costAccountId ? aId.get(x.costAccountId) : '', proj_id: PROJ, task_id: taskId.get(x.activityId), cost_name: x.name, target_cost: x.budgetCost, act_cost: x.actualCost, remain_cost: x.remainingCost, cost_load_type: 'CL_Uniform' })));
   lines.push('%E');
   return lines.join('\r\n') + '\r\n';
 }

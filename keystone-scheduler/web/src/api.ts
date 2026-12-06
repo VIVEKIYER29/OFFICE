@@ -46,7 +46,7 @@ export const api = {
   baselines: (id: string) => req<BaselineSummary[]>('GET', `/api/projects/${id}/baselines`),
   baseline: (bid: string) => req<Baseline>('GET', `/api/baselines/${bid}`),
   createBaseline: (id: string, name: string) => req<Baseline>('POST', `/api/projects/${id}/baselines`, { name }),
-  assignBaseline: (id: string, baselineId: string | null) => req<Project>('PUT', `/api/projects/${id}/baseline`, { baselineId }),
+  assignBaseline: (id: string, baselineId: string | null, slot: 1 | 2 | 3 = 1) => req<Project>('PUT', `/api/projects/${id}/baseline`, { baselineId, slot }),
   deleteBaseline: (bid: string) => req('DELETE', `/api/baselines/${bid}`),
   evm: (id: string, interval: string) => req<EvmResult>('GET', `/api/projects/${id}/evm?interval=${interval}`),
   histogram: (id: string, rid: string, interval: string) => req<HistogramResult>('GET', `/api/projects/${id}/histogram/${rid}?interval=${interval}`),
@@ -65,3 +65,35 @@ export const api = {
       true,
     ),
 };
+
+export const api2 = {
+  level: (id: string, withinFloat: boolean) =>
+    fetch(`/api/projects/${id}/level`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ withinFloat }) }).then(jsonOrThrow) as Promise<{
+      ok: boolean;
+      project: Project;
+      log: LogEntry[];
+      delayed: { id: string; code: string; days: number }[];
+      overAllocated: { resource: string; day: string; demand: number; limit: number }[];
+    }>,
+  updateProgress: (id: string, dataDate: string) =>
+    fetch(`/api/projects/${id}/update-progress`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dataDate }) }).then(jsonOrThrow) as Promise<{
+      ok: boolean;
+      project: Project;
+      log: LogEntry[];
+      updated: number;
+    }>,
+  storePeriod: (id: string, name: string) =>
+    fetch(`/api/projects/${id}/periods`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) }).then(jsonOrThrow) as Promise<Project>,
+};
+async function jsonOrThrow(r: Response) {
+  if (!r.ok) {
+    let msg = r.statusText;
+    try {
+      msg = (await r.json()).error || msg;
+    } catch {
+      /* ignore */
+    }
+    throw new Error(msg);
+  }
+  return r.json();
+}

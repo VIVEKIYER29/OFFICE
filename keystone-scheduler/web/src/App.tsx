@@ -93,7 +93,7 @@ export function App() {
         {tab === 'resources' && <ResourcesView resources={resources} calendars={calendars} projectId={projectId} reload={reloadEnterprise} notify={notify} />}
         {tab === 'calendars' && <CalendarsView calendars={calendars} reload={reloadEnterprise} notify={notify} />}
         {tab === 'evm' && projectId && <EvmView projectId={projectId} notify={notify} />}
-        {tab === 'reports' && projectId && <ReportsView projectId={projectId} notify={notify} />}
+        {tab === 'reports' && projectId && <ReportsView projectId={projectId} calendars={calendars} notify={notify} />}
       </div>
       {toast && <div className={'toast' + (toast.err ? ' err' : '')}>{toast.msg}</div>}
     </div>

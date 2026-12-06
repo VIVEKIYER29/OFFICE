@@ -26,6 +26,98 @@ export type ConstraintType =
 
 export type ActivityStatus = 'NotStarted' | 'InProgress' | 'Completed';
 export type PercentCompleteType = 'Duration' | 'Physical' | 'Units';
+/** P6 duration types: which of duration / units / units-per-time is held fixed when another changes */
+export type DurationType = 'FixedDurationUnits' | 'FixedDurationUnitsTime' | 'FixedUnits' | 'FixedUnitsTime';
+
+/** Activity code type (P6 "Activity Codes" dictionary) with its values */
+export interface ActivityCodeType {
+  id: string;
+  name: string;
+  /** values form a tree via parentId (like P6 hierarchical codes) */
+  values: ActivityCodeValue[];
+}
+export interface ActivityCodeValue {
+  id: string;
+  code: string;
+  description: string;
+  parentId?: string | null;
+  color?: string;
+}
+
+export type UdfDataType = 'Text' | 'Number' | 'Cost' | 'Date' | 'Indicator' | 'Formula';
+/** User Defined Field on activities. A Formula UDF is calculated from other fields, e.g. "[Remaining Duration]/[Original Duration]*100" */
+export interface UdfDef {
+  id: string;
+  name: string;
+  dataType: UdfDataType;
+  formula?: string;
+  /** for Formula UDFs: how to show the result */
+  format?: 'Number' | 'Percent' | 'Cost' | 'Days';
+  decimals?: number;
+}
+
+export interface ActivityStep {
+  id: string;
+  name: string;
+  weight: number;
+  percentComplete: number; // 0..100
+}
+
+export interface CostAccount {
+  id: string;
+  code: string;
+  name: string;
+  parentId?: string | null;
+}
+
+/** P6 project expense item on an activity */
+export interface Expense {
+  id: string;
+  activityId: string;
+  name: string;
+  costAccountId?: string | null;
+  budgetCost: number;
+  actualCost: number;
+  remainingCost: number;
+}
+
+/** P6 "Store Period Performance": cumulative actuals per activity captured at a period end */
+export interface PeriodRecord {
+  id: string;
+  name: string;
+  periodEnd: string; // data date at storage time
+  createdAt: string;
+  activities: Record<string, { actualCost: number; actualUnits: number; earnedValue: number; percentComplete: number }>;
+}
+
+/** Saved grid + Gantt layout (P6 "Layouts") */
+export interface LayoutColumn {
+  key: string;
+  width: number;
+}
+export interface FilterRule {
+  field: string;
+  op: 'eq' | 'ne' | 'gt' | 'ge' | 'lt' | 'le' | 'contains' | 'notcontains' | 'empty' | 'notempty' | 'within';
+  value?: string;
+}
+export interface Filter {
+  id: string;
+  name: string;
+  match: 'all' | 'any';
+  rules: FilterRule[];
+}
+export interface Layout {
+  id: string;
+  name: string;
+  columns: LayoutColumn[];
+  groupBy: string; // 'wbs' | 'none' | 'code:<typeId>' | field key
+  sort: { key: string; dir: 'asc' | 'desc' }[];
+  filterIds: string[];
+  filterMatch: 'all' | 'any';
+  pixelsPerDay: number;
+  bars: { relationships: boolean; float: boolean; baseline: boolean; progress: boolean; labels: boolean; spotlight: boolean };
+  baselineCompareId?: string | null;
+}
 
 /** Work interval in minutes from midnight, e.g. {start: 480, end: 720} = 08:00-12:00 */
 export interface WorkInterval {
@@ -65,11 +157,22 @@ export interface Activity {
   actualStart?: string | null;
   actualFinish?: string | null;
   physicalPercent: number; // 0..100
+  durationType?: DurationType;
   constraint: ConstraintType;
   constraintDate?: string | null;
   secondaryConstraint?: ConstraintType;
   secondaryConstraintDate?: string | null;
   notes?: string;
+  /** activity code type id -> value id */
+  codes?: Record<string, string>;
+  /** UDF id -> value (Formula UDFs are calculated, not stored) */
+  udf?: Record<string, string | number | boolean | null>;
+  steps?: ActivityStep[];
+  /** P6 levelling priority 1 (top) .. 5 (lowest), default 3 */
+  levelingPriority?: number;
+  /** Suspend / resume dates (P6) - informational */
+  suspendDate?: string | null;
+  resumeDate?: string | null;
 
   // ---- calculated by the scheduler (read-only for users) ----
   earlyStart?: string | null;
@@ -85,6 +188,14 @@ export interface Activity {
   longestPath?: boolean;
   /** Derived duration for LOE / WBS summary (hours) */
   derivedDuration?: number | null;
+  /** Multiple float paths: 1 = most critical (driving) path */
+  floatPath?: number | null;
+  floatPathOrder?: number | null;
+  /** Start delay applied by resource levelling (cleared by an ordinary F9 schedule) */
+  levelStart?: string | null;
+  /** Early dates before resource levelling, when levelled */
+  unleveledStart?: string | null;
+  unleveledFinish?: string | null;
 }
 
 export interface Relationship {
@@ -137,6 +248,17 @@ export interface ScheduleOptions {
   makeOpenEndedCritical: boolean;
   /** P6 "Ignore relationships to and from other projects" – single-project system, kept for parity */
   ignoreExternalRelationships: boolean;
+  /** P6 "Calculate multiple float paths" */
+  calcMultipleFloatPaths?: boolean;
+  floatPathMode?: 'FreeFloat' | 'TotalFloat';
+  floatPathEndActivityId?: string | null;
+  floatPathCount?: number;
+  /** P6 "Use Expected Finish Dates" is not modelled; "Activity % complete based on steps" is */
+  percentFromSteps?: boolean;
+  /** P6 "Level resources during scheduling" */
+  levelResources?: boolean;
+  /** Levelling: only delay activities within their total float */
+  levelWithinFloat?: boolean;
 }
 
 export const DEFAULT_SCHEDULE_OPTIONS: ScheduleOptions = {
@@ -147,6 +269,13 @@ export const DEFAULT_SCHEDULE_OPTIONS: ScheduleOptions = {
   lagCalendar: 'Predecessor',
   makeOpenEndedCritical: false,
   ignoreExternalRelationships: true,
+  calcMultipleFloatPaths: false,
+  floatPathMode: 'FreeFloat',
+  floatPathEndActivityId: null,
+  floatPathCount: 10,
+  percentFromSteps: true,
+  levelResources: false,
+  levelWithinFloat: false,
 };
 
 export interface Project {
@@ -163,7 +292,22 @@ export interface Project {
   assignments: Assignment[];
   scheduleOptions: ScheduleOptions;
   baselineId?: string | null;
+  /** secondary / tertiary baselines for comparison (P6 project baselines) */
+  baselineId2?: string | null;
+  baselineId3?: string | null;
   currency?: string;
+  codeTypes?: ActivityCodeType[];
+  udfs?: UdfDef[];
+  costAccounts?: CostAccount[];
+  expenses?: Expense[];
+  periods?: PeriodRecord[];
+  layouts?: Layout[];
+  filters?: Filter[];
+  activeLayoutId?: string | null;
+  /** the layout currently shown in the Activities view (auto-saved) */
+  workingLayout?: Layout | null;
+  /** last levelling run */
+  leveled?: boolean;
   // calculated
   lastScheduled?: string | null;
   scheduledFinish?: string | null;
@@ -175,8 +319,10 @@ export interface BaselineActivity {
   start: string | null;
   finish: string | null;
   originalDuration: number;
+  remainingDuration?: number;
   budgetCost: number;
   calendarId: string;
+  totalFloat?: number | null;
 }
 
 export interface Baseline {
@@ -186,6 +332,9 @@ export interface Baseline {
   createdAt: string;
   dataDate: string;
   activities: BaselineActivity[];
+  /** full copy of the project when the baseline was taken (for comparisons / windows analysis) */
+  snapshot?: Project;
+  scheduledFinish?: string | null;
 }
 
 export type LogLevel = 'info' | 'warning' | 'error';

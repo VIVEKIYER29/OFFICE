@@ -78,20 +78,39 @@ Percent complete types: Duration, Physical, Units. EVM: PV from the assigned bas
 linearly over working time; EV = BAC × % complete; EAC = AC + ETC and BAC / CPI; SPI, CPI,
 TCPI, VAC, BEI. With no baseline assigned, the current project acts as its own baseline.
 
+## Working like P6 (release 2)
+
+**Activity table**
+- Drag a column edge to resize it (double-click the edge to fit), drag a header to move it, click a header to sort (Shift+click adds a second sort key). Widths, order, sort, grouping, filters and bar settings are saved with the project.
+- **Layout ▾ → Columns…**: about 100 P6 columns in groups: General, Durations, Dates, Float, Percent Complete (Activity, Duration, Physical, Steps, Units, Cost, Schedule, Performance %), Units, Costs, Earned Value (PV, EV, SV, CV, SPI, CPI, ETC, EAC, VAC), primary / 2nd / 3rd baseline dates, durations, costs and variances, plus every activity code and UDF.
+- **Formula columns** (Layout ▾ → New formula column…, or Project ▾ → User Defined Fields): e.g. `([Original Duration] - [Remaining Duration]) / [Original Duration] * 100`, `[Earned Value Cost] / [BL Budget at Completion] * 100`, `IF([Total Float] < 0, "Late", "OK")`. Live preview and error checking; usable in filters, grouping and Excel export.
+- **Layouts**: save, open, overwrite and delete named layouts (Layout ▾ → Open / Save Layouts…).
+- **Filters**: 18 default filters (Critical, Longest Path, Near Critical, Negative Float, Should Have Started/Finished, Look Ahead 2/4 weeks, Behind Baseline, Open Ends…), plus user filters with any field, any operator, all/any matching and dates relative to the data date (`@DD+14`).
+- **Group and Sort** by WBS, activity code, status, type, calendar, float path, text UDFs…; group bands show summary dates, float, costs and weighted % complete.
+- Gantt options: relationship lines, baseline and 2nd-baseline bars, float bars, % complete bars, labels, progress spotlight, levelling ghost bars; timescale days to years.
+- **Export to Excel** (.xlsx, typed numbers and dates, current layout) and **Print** (A3 landscape).
+
+**Project data**
+- Activity codes (hierarchical values, colours), user defined fields (text, number, cost, date, indicator, formula), activity steps with weights driving physical %, expenses with cost accounts, duration types (Fixed Duration & Units, Fixed Duration & Units/Time, Fixed Units, Fixed Units/Time), levelling priority.
+- XER import/export now includes ACTVTYPE/ACTVCODE/TASKACTV, UDFTYPE/UDFVALUE, TASKPROC (steps), PROJCOST (expenses) and ACCOUNT.
+
+**Progress and analysis**
+- **Tools ▾ → Update Progress**: statuses all work planned before a new data date as scheduled, then reschedules.
+- **Store Period Performance** and the Period Performance report (period vs cumulative actual cost, units, EV, period CPI).
+- **Resource levelling** (Tools ▾ → Level Resources, or "Level resources during scheduling" in F9): serial levelling by priority / early start / float against each resource's Max Units/Time, optionally within float only; shows delayed activities and any remaining over-allocation.
+- **Multiple float paths** (F9 dialog): free-float (driving) or total-float method, chosen end activity, number of paths; Float Path / Float Path Order columns and report.
+- **Claim Digger**: compares the current schedule with any baseline or other project: added/deleted/changed activities and relationships, field-by-field; exports to Excel.
+- **Windows Analysis**: forecast-completion movement and cumulative delay per update window, with the longest path and the most-slipped critical activities at each update. Save each monthly update as a baseline (baselines now keep a full snapshot).
+- Primary, 2nd and 3rd baselines can be assigned at the same time.
+
 ## Not yet implemented / known differences from P6
 
-Treat these as the backlog before using it for contractual schedules:
-
-- Resource levelling, resource curves (spreads are linear) and expenses
-- Duration types other than Fixed Duration & Units (no units/time-driven duration changes)
-- Multi-project schedules and inter-project relationships (single project per schedule run)
-- Activity codes, UDFs, steps, saved layouts/filters, global change, undo
-- Level of Effort shows no float (P6 calculates one)
-- Planned dates are not maintained separately from early dates
+- Multi-project (EPS) scheduling and inter-project links; global vs project scope for codes (codes, UDFs and layouts are per project)
+- Resource curves (spreads are linear), resource roles, rate types, shifts; levelling does not split activities or level in-progress work
+- Global Change, Undo, Issues/Risks/Thresholds, Notebook topics, WBS milestones, Expected Finish, Suspend/Resume affecting the schedule
 - Users, roles and permissions (OBS) – the API has no authentication
-- XER export follows the P6 table layout but has only been verified by round-tripping through this
-  system's own importer; test an export in your P6 version before relying on it
-- "Actual Dates" scheduling option behaves like Retained Logic
+- Level of Effort activities show no float; "Actual Dates" scheduling option behaves like Retained Logic
+- XER export has been verified by re-importing into Keystone; test in your P6 version before relying on it
 
 ## API (selection)
 

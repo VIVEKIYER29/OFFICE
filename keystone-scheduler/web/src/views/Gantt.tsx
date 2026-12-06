@@ -1,8 +1,8 @@
 import { memo } from 'react';
-import { intervalsFor, toMin, type Activity, type BaselineActivity, type Calendar, type Project } from '@keystone/engine';
+import { intervalsFor, percentComplete, toMin, type Activity, type BaselineActivity, type Calendar, type Layout, type Project } from '@keystone/engine';
 import type { Row } from './ActivitiesView';
 
-const ROW = 24;
+export const ROW = 24;
 const DAY = 1440;
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -10,18 +10,19 @@ export interface GanttProps {
   rows: Row[];
   project: Project;
   baseline: Map<string, BaselineActivity> | null;
+  baseline2: Map<string, BaselineActivity> | null;
   from: number;
   to: number;
   ppd: number; // pixels per day
-  showRels: boolean;
-  showFloat: boolean;
+  bars: Layout['bars'];
+  spotlightUntil: string | null;
   selectedId: string | null;
   onSelect: (r: Row) => void;
   calendar?: Calendar;
 }
 
 export const Gantt = memo(function Gantt(p: GanttProps) {
-  const { rows, from, to, ppd } = p;
+  const { rows, from, to, ppd, bars } = p;
   const x = (s: string | null | undefined) => (s ? ((toMin(s) - from) / DAY) * ppd : 0);
   const width = Math.max(200, ((to - from) / DAY) * ppd);
   const height = rows.length * ROW;
@@ -47,38 +48,45 @@ export const Gantt = memo(function Gantt(p: GanttProps) {
   const rowIndex = new Map<string, number>();
   rows.forEach((r, i) => r.kind === 'act' && rowIndex.set(r.act.id, i));
 
+  const blBar = (key: string, b: BaselineActivity | undefined, a: Activity, y: number, color: string, dy: number) => {
+    if (!b?.start || !b.finish) return null;
+    if (a.type === 'StartMilestone' || a.type === 'FinishMilestone')
+      return <path key={key} d={`M${x(a.type === 'StartMilestone' ? b.start : b.finish)},${y + dy - 2} l4,4 l-4,4 l-4,-4z`} fill={color} />;
+    const bx = x(b.start);
+    return <rect key={key} x={bx} y={y + dy} width={Math.max(2, x(b.finish) - bx)} height={3} fill={color} />;
+  };
+
   const bar = (a: Activity, i: number) => {
     const y = i * ROW;
-    const out: JSX.Element[] = [];
+    const out: (JSX.Element | null)[] = [];
     const crit = a.critical;
-    const bl = p.baseline?.get(a.id);
-    if (bl?.start && bl.finish) {
-      const bx = x(bl.start);
-      const bw = Math.max(2, x(bl.finish) - bx);
-      if (a.type === 'StartMilestone' || a.type === 'FinishMilestone')
-        out.push(<path key="bl" d={`M${x(a.type === 'StartMilestone' ? bl.start : bl.finish)},${y + 15} l4,4 l-4,4 l-4,-4z`} fill="var(--baseline)" />);
-      else out.push(<rect key="bl" x={bx} y={y + 17} width={bw} height={4} fill="var(--baseline)" />);
-    }
+    if (bars.baseline) out.push(blBar('bl', p.baseline?.get(a.id), a, y, 'var(--baseline)', 16));
+    if (bars.baseline && p.baseline2) out.push(blBar('bl2', p.baseline2.get(a.id), a, y, '#8f7bd6', 20));
     const color = crit ? 'var(--crit)' : 'var(--noncrit)';
+    const label = (lx: number) => (bars.labels ? <text key="t" x={lx} y={y + 14}>{a.name}</text> : null);
     if (a.type === 'StartMilestone' || a.type === 'FinishMilestone') {
       const t = a.type === 'StartMilestone' ? a.start : a.finish;
       const done = a.status === 'Completed';
       const mx = x(t);
       out.push(<path key="ms" d={`M${mx},${y + 4} l6,6 l-6,6 l-6,-6z`} fill={done ? 'var(--actual)' : crit ? 'var(--crit)' : '#2a2f3a'} />);
-      out.push(<text key="t" x={mx + 9} y={y + 14}>{a.name}</text>);
+      out.push(label(mx + 9));
       return out;
     }
     if (a.type === 'WBSSummary') {
       const sx = x(a.start);
-      const w = Math.max(2, x(a.finish) - sx);
-      out.push(<rect key="s" x={sx} y={y + 7} width={w} height={6} fill="var(--summary)" />);
+      out.push(<rect key="s" x={sx} y={y + 7} width={Math.max(2, x(a.finish) - sx)} height={6} fill="var(--summary)" />);
       return out;
     }
     if (a.type === 'LevelOfEffort') {
       const sx = x(a.start);
       out.push(<rect key="l" x={sx} y={y + 8} width={Math.max(2, x(a.finish) - sx)} height={6} fill="#9aa3b5" rx={1} />);
-      out.push(<text key="t" x={x(a.finish) + 4} y={y + 15} fill="#6b7486">{a.name}</text>);
+      if (bars.labels) out.push(<text key="t" x={x(a.finish) + 4} y={y + 15} fill="#6b7486">{a.name}</text>);
       return out;
+    }
+    if (a.unleveledStart && a.unleveledFinish && a.levelStart) {
+      // ghost of the unlevelled position
+      const ux = x(a.unleveledStart);
+      out.push(<rect key="ul" x={ux} y={y + 5} width={Math.max(2, x(a.unleveledFinish) - ux)} height={10} fill="none" stroke="#9aa3b5" strokeDasharray="2 2" rx={1} />);
     }
     if (a.status === 'Completed') {
       const sx = x(a.actualStart);
@@ -92,17 +100,22 @@ export const Gantt = memo(function Gantt(p: GanttProps) {
       const sx = x(a.earlyStart);
       out.push(<rect key="r" x={sx} y={y + 5} width={Math.max(2, x(a.earlyFinish) - sx)} height={10} fill={color} rx={1} />);
     }
-    if (p.showFloat && a.status !== 'Completed' && a.earlyFinish && a.lateFinish && (a.totalFloat ?? 0) > 0) {
+    if (bars.progress && a.status !== 'NotStarted' && a.start && a.finish) {
+      const sx = x(a.start);
+      const w = (x(a.finish) - sx) * (percentComplete(a, p.project) / 100);
+      out.push(<rect key="pg" x={sx} y={y + 9} width={Math.max(0, w)} height={2} fill="#111" />);
+    }
+    if (bars.float && a.status !== 'Completed' && a.earlyFinish && a.lateFinish && (a.totalFloat ?? 0) > 0) {
       const fx = x(a.earlyFinish);
       out.push(<line key="f" x1={fx} x2={x(a.lateFinish)} y1={y + 10} y2={y + 10} stroke="#7d8799" strokeDasharray="2 2" />);
       out.push(<line key="f2" x1={x(a.lateFinish)} x2={x(a.lateFinish)} y1={y + 7} y2={y + 13} stroke="#7d8799" />);
     }
-    out.push(<text key="t" x={x(a.finish) + 5} y={y + 14}>{a.name}</text>);
+    out.push(label(x(a.finish) + 5));
     return out;
   };
 
   const rels: JSX.Element[] = [];
-  if (p.showRels)
+  if (bars.relationships)
     for (const r of p.project.relationships) {
       const pi = rowIndex.get(r.predId);
       const si = rowIndex.get(r.succId);
@@ -121,6 +134,8 @@ export const Gantt = memo(function Gantt(p: GanttProps) {
       const stroke = r.driving ? (pa.critical && sa.critical ? 'var(--crit)' : '#2a2f3a') : '#8b93a3';
       rels.push(<path key={r.id} d={d} fill="none" stroke={stroke} strokeWidth={r.driving ? 1.1 : 0.9} strokeDasharray={r.driving ? undefined : '3 2'} markerEnd={`url(#arr${r.driving ? (pa.critical && sa.critical ? 'c' : 'd') : 'n'})`} />);
     }
+
+  const spotX = bars.spotlight && p.spotlightUntil ? x(p.spotlightUntil) : null;
 
   return (
     <div className="gantt" style={{ width }}>
@@ -150,8 +165,9 @@ export const Gantt = memo(function Gantt(p: GanttProps) {
           ))}
         </defs>
         {shade.map((sx, i) => <rect key={i} x={sx} y={0} width={ppd} height={height} fill="#f3f4f7" />)}
+        {spotX != null && spotX > dd && <rect x={dd} y={0} width={spotX - dd} height={height} fill="#fff3c4" opacity={0.7} />}
         {rows.map((r, i) =>
-          r.kind === 'wbs' ? (
+          r.kind === 'group' ? (
             <rect key={'b' + i} x={0} y={i * ROW} width={width} height={ROW} fill={r.depth === 0 ? 'var(--wbs1)' : r.depth === 1 ? 'var(--wbs2)' : 'var(--wbs3)'} opacity={0.55} />
           ) : r.act.id === p.selectedId ? (
             <rect key={'b' + i} x={0} y={i * ROW} width={width} height={ROW} fill="var(--sel)" />
@@ -170,8 +186,8 @@ export const Gantt = memo(function Gantt(p: GanttProps) {
           const y = i * ROW;
           return (
             <g key={i} pointerEvents="none">
-              <rect x={sx} y={y + 8} width={w} height={5} fill="var(--summary)" />
-              <path d={`M${sx},${y + 8} v9 l5,-4z M${sx + w},${y + 8} v9 l-5,-4z`} fill="var(--summary)" />
+              <rect x={sx} y={y + 8} width={w} height={5} fill={r.color || 'var(--summary)'} />
+              <path d={`M${sx},${y + 8} v9 l5,-4z M${sx + w},${y + 8} v9 l-5,-4z`} fill={r.color || 'var(--summary)'} />
             </g>
           );
         })}

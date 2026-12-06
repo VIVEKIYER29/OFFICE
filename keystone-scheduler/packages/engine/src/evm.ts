@@ -5,20 +5,51 @@ export const assignmentBudgetCost = (x: Assignment) => x.budgetedUnits * x.price
 export const assignmentActualCost = (x: Assignment) => x.actualUnits * x.pricePerUnit;
 export const assignmentRemainingCost = (x: Assignment) => x.remainingUnits * x.pricePerUnit;
 
+/** Activity costs = resource assignment costs + expenses (P6 "Total Cost" fields) */
 export function activityCosts(p: Project, activityId: string) {
   const asg = p.assignments.filter((x) => x.activityId === activityId);
   const sum = (f: (x: Assignment) => number) => asg.reduce((s, x) => s + f(x), 0);
-  const budget = sum(assignmentBudgetCost);
-  const actual = sum(assignmentActualCost);
-  const remaining = sum(assignmentRemainingCost);
-  return { budget, actual, remaining, atCompletion: actual + remaining };
+  const ex = (p.expenses || []).filter((x) => x.activityId === activityId);
+  const exBudget = ex.reduce((s, x) => s + (x.budgetCost || 0), 0);
+  const exActual = ex.reduce((s, x) => s + (x.actualCost || 0), 0);
+  const exRemaining = ex.reduce((s, x) => s + (x.remainingCost || 0), 0);
+  const budget = sum(assignmentBudgetCost) + exBudget;
+  const actual = sum(assignmentActualCost) + exActual;
+  const remaining = sum(assignmentRemainingCost) + exRemaining;
+  return {
+    budget,
+    actual,
+    remaining,
+    atCompletion: actual + remaining,
+    expenseBudget: exBudget,
+    expenseActual: exActual,
+    expenseRemaining: exRemaining,
+    budgetUnits: asg.reduce((s, x) => s + x.budgetedUnits, 0),
+    actualUnits: asg.reduce((s, x) => s + x.actualUnits, 0),
+    remainingUnits: asg.reduce((s, x) => s + x.remainingUnits, 0),
+  };
+}
+
+/** Weighted % complete of activity steps (P6), or null when the activity has no steps */
+export function stepsPercent(a: Activity): number | null {
+  const st = a.steps || [];
+  if (!st.length) return null;
+  const w = st.reduce((s, x) => s + (x.weight || 0), 0);
+  if (w <= 0) return clamp(st.reduce((s, x) => s + (x.percentComplete || 0), 0) / st.length);
+  return clamp(st.reduce((s, x) => s + (x.weight || 0) * (x.percentComplete || 0), 0) / w);
+}
+
+/** P6 physical % complete: from steps when "activity % complete based on steps" is on */
+export function physicalPercentOf(a: Activity, p?: Project): number {
+  const fromSteps = p?.scheduleOptions?.percentFromSteps !== false ? stepsPercent(a) : null;
+  return fromSteps ?? clamp(a.physicalPercent ?? 0);
 }
 
 /** Activity % complete per its percent-complete type (P6 "Activity % Complete"). 0..100 */
 export function percentComplete(a: Activity, p?: Project): number {
   if (a.status === 'Completed') return 100;
   if (a.status === 'NotStarted' && a.percentCompleteType !== 'Physical') return 0;
-  if (a.percentCompleteType === 'Physical') return clamp(a.physicalPercent ?? 0);
+  if (a.percentCompleteType === 'Physical') return physicalPercentOf(a, p);
   if (a.percentCompleteType === 'Units' && p) {
     const asg = p.assignments.filter((x) => x.activityId === a.id);
     const act = asg.reduce((s, x) => s + x.actualUnits, 0);
@@ -97,11 +128,26 @@ export function makeBaseline(p: Project, id: string, name: string): Baseline {
         start: a.start ?? a.earlyStart ?? null,
         finish: a.finish ?? a.earlyFinish ?? null,
         originalDuration: a.originalDuration,
+        remainingDuration: a.remainingDuration,
         budgetCost: activityCosts(p, a.id).budget,
         calendarId: a.calendarId,
+        totalFloat: a.totalFloat ?? null,
       }),
     ),
+    snapshot: structuredClone({ ...p, layouts: undefined, periods: undefined }),
+    scheduledFinish: p.scheduledFinish ?? null,
   };
+}
+
+/** Planned value of a baseline activity at time t: budget spread linearly over its working time */
+export function plannedValueAt(b: BaselineActivity | undefined, t: number, cal: Calendar): number {
+  if (!b || !b.start || !b.finish || !b.budgetCost) return 0;
+  const s = toMin(b.start);
+  const f = toMin(b.finish);
+  if (t <= s) return 0;
+  if (t >= f) return b.budgetCost;
+  const tot = workBetween(cal, s, f);
+  return tot > 0 ? (b.budgetCost * workBetween(cal, s, t)) / tot : b.budgetCost;
 }
 
 // --------------------------- Earned Value ---------------------------
@@ -148,16 +194,7 @@ export function earnedValue(p: Project, baseline: Baseline | null, calendars: Ca
   const blMap = new Map(bl.activities.map((x) => [x.id, x]));
   const dd = toMin(p.dataDate);
 
-  const pvAt = (b: BaselineActivity | undefined, t: number): number => {
-    if (!b || !b.start || !b.finish || !b.budgetCost) return 0;
-    const s = toMin(b.start);
-    const f = toMin(b.finish);
-    if (t <= s) return 0;
-    if (t >= f) return b.budgetCost;
-    const c = calOf(b.calendarId);
-    const tot = workBetween(c, s, f);
-    return tot > 0 ? (b.budgetCost * workBetween(c, s, t)) / tot : b.budgetCost;
-  };
+  const pvAt = (b: BaselineActivity | undefined, t: number) => (b ? plannedValueAt(b, t, calOf(b.calendarId)) : 0);
 
   const rows: EvmRow[] = [];
   let blFinishedByDD = 0;

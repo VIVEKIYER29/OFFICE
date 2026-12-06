@@ -150,3 +150,47 @@ legend { font-weight: 600; padding: 0 4px; }
 .legend { display: flex; gap: 14px; align-items: center; color: var(--muted); }
 .legend span { display: inline-flex; align-items: center; gap: 5px; }
 .legend i { width: 14px; height: 8px; display: inline-block; border-radius: 2px; }
+
+/* ---------- column headers: resize / move / sort ---------- */
+.grid .hdr .hc { position: relative; cursor: pointer; user-select: none; gap: 3px; }
+.grid .hdr .hc:hover { background: #e3e8ef; }
+.grid .hdr .hc .hl { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+.grid .hdr .hc .sortmark { color: var(--accent); font-size: 9px; flex: none; }
+.grid .hdr .hc .rz { position: absolute; top: 0; right: -3px; width: 7px; height: 100%; cursor: col-resize; z-index: 2; }
+.grid .hdr .hc .rz:hover, .grid .hdr .hc .rz:active { background: var(--accent); opacity: .5; }
+.grid .r.spot:not(.sel):not(.wbs) { background: #fff8d6; }
+
+/* ---------- dropdown menus ---------- */
+.menu { position: relative; }
+.dropdown { position: absolute; top: calc(100% + 4px); left: 0; z-index: 40; background: #fff; border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 8px 24px rgba(0,0,0,.15); min-width: 230px; padding: 4px 0; }
+.dropdown button { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; background: none; border: 0; padding: 6px 12px; cursor: pointer; }
+.dropdown button:hover { background: var(--sel); }
+.dropdown .sep { height: 1px; background: var(--line); margin: 4px 0; }
+.dropdown .tick { width: 14px; color: var(--accent); }
+
+/* ---------- pickers & lists ---------- */
+.picker { display: grid; grid-template-columns: 1fr 48px 1fr; gap: 10px; }
+.picker .mid { display: flex; flex-direction: column; justify-content: center; gap: 6px; }
+.list.tall { height: 420px; }
+.list .gh { background: #eef1f5; font-weight: 600; padding: 4px 10px; cursor: default; position: sticky; top: 0; }
+.list .it { padding: 5px 10px 5px 16px; border-bottom: 1px solid var(--line-soft); cursor: pointer; }
+.list .it.on { background: var(--sel); font-weight: 600; }
+.list .grp > div { cursor: pointer; }
+.list .chkrow { display: flex; align-items: center; gap: 8px; }
+.formula { display: grid; grid-template-columns: 1fr 260px; gap: 14px; margin-top: 10px; }
+.mono { font-family: Consolas, 'Cascadia Mono', Menlo, monospace; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chips .btn { font-size: 11px; padding: 2px 8px; }
+code { background: #eef1f5; padding: 0 4px; border-radius: 3px; }
+
+/* ---------- printing (Project ▾ Print) ---------- */
+@media print {
+  @page { size: A3 landscape; margin: 10mm; }
+  html, body, #root, .app, .main, .workspace { height: auto !important; overflow: visible !important; }
+  .topbar, .toolbar, .details, .toast, .overlay { display: none !important; }
+  .sheet { overflow: visible !important; }
+  .grid { position: static !important; }
+  .grid .hdr, .gantt .hdr { position: static !important; }
+  .grid .r, .gantt { break-inside: avoid; }
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}

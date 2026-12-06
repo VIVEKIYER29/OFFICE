@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { percentComplete, type Activity, type Assignment, type Calendar, type Project, type RelType, type Resource } from '@keystone/engine';
+import { onDurationChanged, onUnitsChanged, percentComplete, stepsPercent, type Activity, type Assignment, type Calendar, type Project, type RelType, type Resource } from '@keystone/engine';
 import { CONSTRAINTS, TYPES, dateOnly, fmtDate, joinDT, money, round, timeOnly, toDays, uid } from '../util';
 
-type Tab = 'general' | 'status' | 'relationships' | 'resources' | 'notes';
+type Tab = 'general' | 'status' | 'relationships' | 'resources' | 'expenses' | 'steps' | 'codes' | 'udfs' | 'notes';
 
 export function Details(props: {
   act: Activity;
@@ -22,9 +22,9 @@ export function Details(props: {
   return (
     <div className="details">
       <div className="tabs">
-        {(['general', 'status', 'relationships', 'resources', 'notes'] as Tab[]).map((t) => (
+        {(['general', 'status', 'relationships', 'resources', 'expenses', 'steps', 'codes', 'udfs', 'notes'] as Tab[]).map((t) => (
           <button key={t} className={tab === t ? 'on' : ''} onClick={() => setTab(t)}>
-            {t === 'relationships' ? 'Relationships' : t[0].toUpperCase() + t.slice(1)}
+            {t === 'udfs' ? 'UDFs' : t[0].toUpperCase() + t.slice(1)}
           </button>
         ))}
         <div className="title">
@@ -56,6 +56,25 @@ export function Details(props: {
               <span>Calendar</span>
               <select className="in" value={a.calendarId} onChange={(e) => updateAct({ calendarId: e.target.value })}>
                 {calendars.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+            </label>
+            <label>
+              <span>Duration Type</span>
+              <select className="in" value={a.durationType || 'FixedDurationUnits'} onChange={(e) => updateAct({ durationType: e.target.value as Activity['durationType'] })}>
+                <option value="FixedDurationUnits">Fixed Duration and Units</option>
+                <option value="FixedDurationUnitsTime">Fixed Duration and Units/Time</option>
+                <option value="FixedUnits">Fixed Units</option>
+                <option value="FixedUnitsTime">Fixed Units/Time</option>
+              </select>
+            </label>
+            <label>
+              <span>Leveling Priority</span>
+              <select className="in" value={a.levelingPriority ?? 3} onChange={(e) => updateAct({ levelingPriority: Number(e.target.value) })}>
+                <option value={1}>1 – Top</option>
+                <option value={2}>2 – High</option>
+                <option value={3}>3 – Normal</option>
+                <option value={4}>4 – Low</option>
+                <option value={5}>5 – Lowest</option>
               </select>
             </label>
             <label>
@@ -105,7 +124,10 @@ export function Details(props: {
               </label>
               <label>
                 <span>Remaining Duration (d)</span>
-                <input className="in" type="number" step="0.5" disabled={isMs || derived || a.status === 'Completed'} value={toDays(a.remainingDuration, hpd)} onChange={(e) => updateAct({ remainingDuration: Number(e.target.value) * hpd })} />
+                <input className="in" type="number" step="0.5" disabled={isMs || derived || a.status === 'Completed'} value={toDays(a.remainingDuration, hpd)} onChange={(e) => {
+                  const h = Number(e.target.value) * hpd;
+                  setProject((pp) => ({ ...pp, activities: pp.activities.map((x) => (x.id === a.id ? { ...x, remainingDuration: h } : x)), assignments: onDurationChanged(pp, a.id, a.remainingDuration, h) }));
+                }} />
               </label>
               <label>
                 <span>Physical % Complete</span>
@@ -128,6 +150,10 @@ export function Details(props: {
 
         {tab === 'relationships' && <RelationshipsPanel a={a} p={p} setProject={setProject} hpd={hpd} onSelect={props.onSelect} resources={props.resources} />}
         {tab === 'resources' && <ResourcesPanel a={a} p={p} setProject={setProject} hpd={hpd} onSelect={props.onSelect} resources={props.resources} />}
+        {tab === 'expenses' && <ExpensesPanel a={a} p={p} setProject={setProject} />}
+        {tab === 'steps' && <StepsPanel a={a} p={p} updateAct={updateAct} />}
+        {tab === 'codes' && <CodesPanel a={a} p={p} updateAct={updateAct} />}
+        {tab === 'udfs' && <UdfPanel a={a} p={p} updateAct={updateAct} />}
         {tab === 'notes' && <textarea className="in" style={{ width: '100%', height: '100%' }} value={a.notes || ''} onChange={(e) => updateAct({ notes: e.target.value })} placeholder="Notebook / notes for this activity" />}
       </div>
     </div>
@@ -263,6 +289,9 @@ function ResourcesPanel({ a, p, setProject, resources }: PanelProps) {
                         const v = Number(e.target.value);
                         const patch: Partial<Assignment> = { [k]: v };
                         if (k === 'budgetedUnits' && a.status === 'NotStarted') patch.remainingUnits = v;
+                        const newRem = patch.remainingUnits ?? (k === 'remainingUnits' ? v : null);
+                        const rd = newRem != null ? onUnitsChanged(p, a.id, x.remainingUnits, newRem) : null;
+                        if (rd != null) setProject((pp) => ({ ...pp, activities: pp.activities.map((y) => (y.id === a.id ? { ...y, remainingDuration: rd, originalDuration: y.status === 'NotStarted' ? rd : y.originalDuration } : y)) }));
                         edit(x.id, patch);
                       }} />
                     </td>
@@ -280,3 +309,147 @@ function ResourcesPanel({ a, p, setProject, resources }: PanelProps) {
     );
   }
 
+
+function ExpensesPanel({ a, p, setProject }: { a: Activity; p: Project; setProject: (fn: (p: Project) => Project) => void }) {
+  const list = (p.expenses || []).filter((x) => x.activityId === a.id);
+  const edit = (id: string, patch: Record<string, unknown>) => setProject((pp) => ({ ...pp, expenses: (pp.expenses || []).map((x) => (x.id === id ? { ...x, ...patch } : x)) }));
+  const cur = p.currency || '';
+  return (
+    <>
+      <button className="btn" style={{ marginBottom: 6 }} onClick={() => setProject((pp) => ({ ...pp, expenses: [...(pp.expenses || []), { id: uid(), activityId: a.id, name: 'New expense', costAccountId: null, budgetCost: 0, actualCost: 0, remainingCost: 0 }] }))}>+ Add expense</button>
+      <table className="dt">
+        <thead><tr><th>Expense Item</th><th>Cost Account</th><th className="num">Budgeted Cost</th><th className="num">Actual Cost</th><th className="num">Remaining Cost</th><th className="num">At Completion</th><th /></tr></thead>
+        <tbody>
+          {list.map((x) => (
+            <tr key={x.id}>
+              <td><input className="in" value={x.name} onChange={(e) => edit(x.id, { name: e.target.value })} /></td>
+              <td style={{ width: 170 }}>
+                <select className="in" value={x.costAccountId || ''} onChange={(e) => edit(x.id, { costAccountId: e.target.value || null })}>
+                  <option value="">—</option>
+                  {(p.costAccounts || []).map((c) => <option key={c.id} value={c.id}>{c.code} {c.name}</option>)}
+                </select>
+              </td>
+              {(['budgetCost', 'actualCost', 'remainingCost'] as const).map((k) => (
+                <td key={k} className="num" style={{ width: 110 }}>
+                  <input className="in" type="number" value={x[k]} onChange={(e) => {
+                    const v = Number(e.target.value);
+                    edit(x.id, k === 'budgetCost' && a.status === 'NotStarted' ? { budgetCost: v, remainingCost: v } : { [k]: v });
+                  }} />
+                </td>
+              ))}
+              <td className="num">{money(x.actualCost + x.remainingCost, cur)}</td>
+              <td><button className="btn danger" onClick={() => setProject((pp) => ({ ...pp, expenses: (pp.expenses || []).filter((y) => y.id !== x.id) }))}>✕</button></td>
+            </tr>
+          ))}
+          {!list.length && <tr><td colSpan={7} className="muted">No expenses. Expenses are non-resource costs (subcontracts, transport, hire, fees) and add to the activity's total cost and earned value.</td></tr>}
+        </tbody>
+      </table>
+    </>
+  );
+}
+
+function StepsPanel({ a, p, updateAct }: { a: Activity; p: Project; updateAct: (patch: Partial<Activity>) => void }) {
+  const steps = a.steps || [];
+  const set = (n: typeof steps) => {
+    const pct = stepsPercent({ ...a, steps: n });
+    updateAct({ steps: n, ...(pct != null && p.scheduleOptions.percentFromSteps !== false ? { physicalPercent: Math.round(pct * 10) / 10 } : {}) });
+  };
+  const pct = stepsPercent(a);
+  return (
+    <>
+      <div className="inline" style={{ marginBottom: 6 }}>
+        <button className="btn" onClick={() => set([...steps, { id: uid(), name: `Step ${steps.length + 1}`, weight: 1, percentComplete: 0 }])}>+ Add step</button>
+        <span className="muted">
+          Weighted step progress: <b>{pct == null ? '—' : `${round(pct, 1)}%`}</b>
+          {a.percentCompleteType !== 'Physical' ? ' · set % Complete Type to Physical for steps to drive activity % complete' : p.scheduleOptions.percentFromSteps === false ? ' · “% complete based on steps” is off in Schedule options' : ' · drives Physical % complete'}
+        </span>
+      </div>
+      <table className="dt">
+        <thead><tr><th>#</th><th>Step Name</th><th className="num">Weight</th><th className="num">Weight %</th><th className="num">% Complete</th><th>Completed</th><th /></tr></thead>
+        <tbody>
+          {steps.map((s, i) => {
+            const tot = steps.reduce((t, x) => t + (x.weight || 0), 0);
+            const upd = (patch: Partial<typeof s>) => set(steps.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+            return (
+              <tr key={s.id}>
+                <td>{i + 1}</td>
+                <td><input className="in" value={s.name} onChange={(e) => upd({ name: e.target.value })} /></td>
+                <td className="num" style={{ width: 80 }}><input className="in" type="number" min={0} value={s.weight} onChange={(e) => upd({ weight: Number(e.target.value) })} /></td>
+                <td className="num">{tot ? round((s.weight / tot) * 100, 1) : 0}%</td>
+                <td className="num" style={{ width: 90 }}><input className="in" type="number" min={0} max={100} value={s.percentComplete} onChange={(e) => upd({ percentComplete: Math.max(0, Math.min(100, Number(e.target.value))) })} /></td>
+                <td><input type="checkbox" checked={s.percentComplete >= 100} onChange={(e) => upd({ percentComplete: e.target.checked ? 100 : 0 })} /></td>
+                <td className="inline">
+                  <button className="btn" disabled={i === 0} onClick={() => { const n = [...steps]; [n[i - 1], n[i]] = [n[i], n[i - 1]]; set(n); }}>▲</button>
+                  <button className="btn danger" onClick={() => set(steps.filter((x) => x.id !== s.id))}>✕</button>
+                </td>
+              </tr>
+            );
+          })}
+          {!steps.length && <tr><td colSpan={7} className="muted">No steps. Steps break an activity into weighted parts (e.g. excavate 30, blind 10, rebar 30, pour 30) and calculate its physical % complete.</td></tr>}
+        </tbody>
+      </table>
+    </>
+  );
+}
+
+function CodesPanel({ a, p, updateAct }: { a: Activity; p: Project; updateAct: (patch: Partial<Activity>) => void }) {
+  const types = p.codeTypes || [];
+  if (!types.length) return <p className="muted">No activity codes defined. Create them under Project ▾ → Activity Codes…</p>;
+  return (
+    <table className="dt" style={{ maxWidth: 700 }}>
+      <thead><tr><th>Activity Code</th><th>Code Value</th><th>Description</th></tr></thead>
+      <tbody>
+        {types.map((t) => {
+          const v = t.values.find((x) => x.id === a.codes?.[t.id]);
+          return (
+            <tr key={t.id}>
+              <td>{t.name}</td>
+              <td style={{ width: 220 }}>
+                <select className="in" value={a.codes?.[t.id] || ''} onChange={(e) => {
+                  const c = { ...(a.codes || {}) };
+                  if (e.target.value) c[t.id] = e.target.value;
+                  else delete c[t.id];
+                  updateAct({ codes: c });
+                }}>
+                  <option value="">—</option>
+                  {t.values.map((x) => <option key={x.id} value={x.id}>{x.code} – {x.description}</option>)}
+                </select>
+              </td>
+              <td>{v?.description}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
+function UdfPanel({ a, p, updateAct }: { a: Activity; p: Project; updateAct: (patch: Partial<Activity>) => void }) {
+  const udfs = (p.udfs || []).filter((u) => u.dataType !== 'Formula');
+  if (!udfs.length) return <p className="muted">No user defined fields. Create them under Project ▾ → User Defined Fields… (formula fields are shown as columns).</p>;
+  const set = (id: string, v: string | number | null) => updateAct({ udf: { ...(a.udf || {}), [id]: v } });
+  return (
+    <div className="form">
+      {udfs.map((u) => {
+        const v = a.udf?.[u.id];
+        return (
+          <label key={u.id}>
+            <span>{u.name} <span className="muted">({u.dataType})</span></span>
+            {u.dataType === 'Number' || u.dataType === 'Cost' ? (
+              <input className="in" type="number" value={v == null ? '' : String(v)} onChange={(e) => set(u.id, e.target.value === '' ? null : Number(e.target.value))} />
+            ) : u.dataType === 'Date' ? (
+              <input className="in" type="date" value={v ? String(v).slice(0, 10) : ''} onChange={(e) => set(u.id, e.target.value ? `${e.target.value}T08:00` : null)} />
+            ) : u.dataType === 'Indicator' ? (
+              <select className="in" value={v == null ? '' : String(v)} onChange={(e) => set(u.id, e.target.value || null)}>
+                <option value="">—</option>
+                {['Red', 'Yellow', 'Green', 'Blue'].map((c) => <option key={c}>{c}</option>)}
+              </select>
+            ) : (
+              <input className="in" value={v == null ? '' : String(v)} onChange={(e) => set(u.id, e.target.value)} />
+            )}
+          </label>
+        );
+      })}
+    </div>
+  );
+}

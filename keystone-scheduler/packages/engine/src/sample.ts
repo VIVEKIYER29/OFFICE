@@ -37,6 +37,11 @@ export function sampleProject(): Project {
     constraint: 'None',
     ...extra,
   });
+  const codeMap: Record<string, [string, string]> = {
+    A1000: ['cv-pm', 'av-off'], A1010: ['cv-pm', 'av-off'], A2000: ['cv-eng', 'av-off'], A2010: ['cv-eng', 'av-off'], A2020: ['cv-eng', 'av-off'],
+    A3000: ['cv-prc', 'av-yard'], A3010: ['cv-prc', 'av-yard'], A4000: ['cv-civ', 'av-berth'], A4010: ['cv-civ', 'av-berth'], A4100: ['cv-civ', 'av-berth'],
+    A4110: ['cv-civ', 'av-yard'], A4120: ['cv-civ', 'av-berth'], A4130: ['cv-civ', 'av-berth'], A5000: ['cv-eng', 'av-berth'], A5010: ['cv-pm', 'av-berth'],
+  };
   const activities: Activity[] = [
     A('A1000', 'Notice to Proceed', 'w-mgmt', 0, 'StartMilestone', { actualStart: '2026-09-05T08:00', actualFinish: '2026-09-05T08:00', status: 'Completed' }),
     A('A1010', 'Project Management & Supervision', 'w-mgmt', 200, 'LevelOfEffort', { actualStart: '2026-09-05T08:00', remainingDuration: d(145) }),
@@ -54,6 +59,20 @@ export function sampleProject(): Project {
     A('A5000', 'Testing & Commissioning', 'w-comm', 8),
     A('A5010', 'Berth Handover', 'w-comm', 0, 'FinishMilestone', { constraint: 'FinishOnOrBefore', constraintDate: '2027-04-29T17:00' }),
   ];
+  for (const a of activities) {
+    const cm = codeMap[a.code];
+    if (cm) a.codes = { 'ct-resp': cm[0], 'ct-area': cm[1] };
+  }
+  const piles = activities.find((a) => a.code === 'A4000')!;
+  piles.percentCompleteType = 'Physical';
+  piles.steps = [
+    { id: 'st-1', name: 'Set up piling gate & template', weight: 10, percentComplete: 0 },
+    { id: 'st-2', name: 'Pitch and drive piles', weight: 70, percentComplete: 0 },
+    { id: 'st-3', name: 'Dynamic pile testing', weight: 20, percentComplete: 0 },
+  ];
+  piles.udf = { 'udf-sub': 'Gulf Piling Co.', 'udf-qty': 96 };
+  activities.find((a) => a.code === 'A4120')!.udf = { 'udf-sub': 'In-house', 'udf-qty': 1450 };
+  activities.find((a) => a.code === 'A2010')!.udf = { 'udf-sub': 'Design consultant' };
   const R = (p: string, s: string, type: RelType = 'FS', lagDays = 0) => ({
     id: `rel-${p}-${s}-${type}`,
     predId: `act-${p}`,
@@ -136,5 +155,41 @@ export function sampleProject(): Project {
     scheduleOptions: { ...DEFAULT_SCHEDULE_OPTIONS },
     baselineId: null,
     currency: 'OMR',
+    codeTypes: [
+      {
+        id: 'ct-resp',
+        name: 'Responsibility',
+        values: [
+          { id: 'cv-eng', code: 'ENG', description: 'Engineering Dept.', color: '#4f7cc2' },
+          { id: 'cv-prc', code: 'PRC', description: 'Procurement', color: '#b07ac9' },
+          { id: 'cv-civ', code: 'CIV', description: 'Civil / Marine Works', color: '#2f9c63' },
+          { id: 'cv-pm', code: 'PM', description: 'Project Management', color: '#888888' },
+        ],
+      },
+      {
+        id: 'ct-area',
+        name: 'Area',
+        values: [
+          { id: 'av-off', code: 'OFF', description: 'Offices / Design' },
+          { id: 'av-yard', code: 'YARD', description: 'Fabrication Yard' },
+          { id: 'av-berth', code: 'BERTH', description: 'Berth Line' },
+        ],
+      },
+    ],
+    udfs: [
+      { id: 'udf-sub', name: 'Subcontractor', dataType: 'Text' },
+      { id: 'udf-qty', name: 'Quantity', dataType: 'Number' },
+      { id: 'udf-rempct', name: 'Remaining %', dataType: 'Formula', formula: '[Remaining Duration] / [Original Duration] * 100', format: 'Percent', decimals: 1 },
+      { id: 'udf-slip', name: 'Slip vs BL (cal days)', dataType: 'Formula', formula: 'IF(ISBLANK([BL Project Finish]), BLANK(), [Finish] - [BL Project Finish])', format: 'Number', decimals: 0 },
+    ],
+    costAccounts: [
+      { id: 'acc-1', code: '100', name: 'Direct Costs' },
+      { id: 'acc-11', code: '110', name: 'Plant & Marine Spread', parentId: 'acc-1' },
+      { id: 'acc-2', code: '200', name: 'Indirect Costs' },
+    ],
+    expenses: [
+      { id: 'exp-1', activityId: 'act-A3010', name: 'Barge transport of piling rig', costAccountId: 'acc-11', budgetCost: 18000, actualCost: 0, remainingCost: 18000 },
+      { id: 'exp-2', activityId: 'act-A2010', name: 'Third-party design check', costAccountId: 'acc-2', budgetCost: 6500, actualCost: 4000, remainingCost: 2500 },
+    ],
   };
 }

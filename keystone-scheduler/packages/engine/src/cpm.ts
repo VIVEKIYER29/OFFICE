@@ -20,6 +20,7 @@ import type {
   ScheduleResult,
 } from './types';
 import { DEFAULT_SCHEDULE_OPTIONS } from './types';
+import { computeFloatPaths } from './paths';
 
 /**
  * Critical Path Method scheduler following Primavera P6 conventions:
@@ -262,6 +263,8 @@ export function schedule(input: Project, calendars: Calendar[]): ScheduleResult 
 
     // Not started
     let mandatory: { type: ConstraintType; date: number } | null = null;
+    // resource levelling delay (set by levelResources), acts like an extra Start On or After
+    if (a.levelStart) startC.push(toMin(a.levelStart));
     for (const k of constraintsOf(a)) {
       if (k.type === 'StartOnOrAfter' || k.type === 'StartOn') startC.push(k.date);
       else if (k.type === 'FinishOnOrAfter' || k.type === 'FinishOn') finC.push(k.date);
@@ -622,6 +625,9 @@ export function schedule(input: Project, calendars: Calendar[]): ScheduleResult 
       ' ',
     )}. ${critCount} critical activities, ${lp.size} on the longest path.`,
   });
+
+  const fp = computeFloatPaths(project);
+  if (fp) log.push({ level: 'info', category: 'Float paths', message: fp });
 
   project.scheduledFinish = fromMin(projectEF);
   project.lastScheduled = new Date().toISOString();

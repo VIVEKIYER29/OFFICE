@@ -13,6 +13,9 @@ import {
   sampleResources,
   schedule,
   standardCalendars,
+  levelResources,
+  storePeriodPerformance,
+  updateProgress,
   type Interval,
   type Project,
 } from '@keystone/engine';
@@ -41,6 +44,14 @@ export function seedIfEmpty(store: KeystoneStore) {
   const planned = schedule(plan, cals).project;
   const bl = makeBaseline(planned, 'bl-demo-original', 'Original Contract Programme');
   store.saveBaseline(bl);
+  // a monthly update (statused as planned to 8-Oct) so Windows Analysis / Claim Digger have history
+  const upd = updateProgress(planned, '2026-10-08T08:00', cals).project;
+  const a2010 = upd.activities.find((a) => a.code === 'A2010');
+  if (a2010) a2010.remainingDuration += 6 * 8; // design running late at the October update
+  const u1 = schedule(upd, cals).project;
+  const blU1 = makeBaseline(u1, 'bl-demo-upd1', 'Update 01 – 08 Oct 2026');
+  blU1.createdAt = '2026-10-08T12:00:00.000Z';
+  store.saveBaseline(blU1);
   const cur = schedule({ ...sampleProject(), baselineId: bl.id }, cals);
   store.saveProject(cur.project);
   store.saveLog(cur.project.id, cur.log);
@@ -114,16 +125,60 @@ app.post('/api/projects/:id/schedule', wrap((req) => {
     if (req.body.dataDate) p.dataDate = req.body.dataDate;
     if (req.body.options) p.scheduleOptions = { ...p.scheduleOptions, ...req.body.options };
   }
-  const r = schedule(p, store.listCalendars());
+  return runSchedule(p);
+}));
+
+/** F9: plain CPM (clears levelling, as P6 does) or CPM + levelling when "Level resources during scheduling" is on */
+function runSchedule(p: Project) {
+  const cals = store.listCalendars();
+  if (p.scheduleOptions.levelResources) {
+    const lv = levelResources(p, cals, store.listResources(), { withinFloat: !!p.scheduleOptions.levelWithinFloat });
+    if (lv.ok) store.saveProject(lv.project);
+    store.saveLog(p.id, lv.log);
+    return { ok: lv.ok, project: lv.ok ? lv.project : p, log: lv.log, leveling: { delayed: lv.delayed, overAllocated: lv.overAllocated.slice(0, 200) } };
+  }
+  for (const a of p.activities) {
+    a.levelStart = null;
+    a.unleveledStart = null;
+    a.unleveledFinish = null;
+  }
+  p.leveled = false;
+  const r = schedule(p, cals);
   if (r.ok) store.saveProject(r.project);
   store.saveLog(p.id, r.log);
   return { ok: r.ok, project: r.ok ? r.project : p, log: r.log };
+}
+
+// Level resources (P6 Tools > Level Resources)
+app.post('/api/projects/:id/level', wrap((req) => {
+  const p = mustProject(req.params.id);
+  const lv = levelResources(p, store.listCalendars(), store.listResources(), { withinFloat: !!req.body?.withinFloat });
+  if (lv.ok) store.saveProject(lv.project);
+  store.saveLog(p.id, lv.log);
+  return { ok: lv.ok, project: lv.ok ? lv.project : p, log: lv.log, delayed: lv.delayed, overAllocated: lv.overAllocated.slice(0, 500) };
+}));
+
+// Update Progress (P6 Tools > Update Progress), then reschedule
+app.post('/api/projects/:id/update-progress', wrap((req) => {
+  const p = mustProject(req.params.id);
+  const dd = req.body?.dataDate as string;
+  if (!dd) throw Object.assign(new Error('New data date required'), { status: 400 });
+  const { project, updated } = updateProgress(p, dd, store.listCalendars());
+  const out = runSchedule(project);
+  return { ...out, updated: updated.length };
+}));
+
+// Store Period Performance
+app.post('/api/projects/:id/periods', wrap((req) => {
+  const p = mustProject(req.params.id);
+  const name = (req.body?.name as string) || `Period to ${p.dataDate.slice(0, 10)}`;
+  return store.saveProject(storePeriodPerformance(p, name, randomUUID()));
 }));
 app.get('/api/projects/:id/log', wrap((req) => store.getLog(req.params.id)));
 
 // ---------- baselines ----------
 app.get('/api/projects/:id/baselines', wrap((req) =>
-  store.listBaselines(req.params.id).map(({ activities, ...rest }) => ({ ...rest, activityCount: activities.length })),
+  store.listBaselines(req.params.id).map(({ activities, snapshot, ...rest }) => ({ ...rest, activityCount: activities.length, hasSnapshot: !!snapshot })),
 ));
 app.get('/api/baselines/:bid', wrap((req) => store.getBaseline(req.params.bid)));
 app.post('/api/projects/:id/baselines', wrap((req) => {
@@ -133,7 +188,11 @@ app.post('/api/projects/:id/baselines', wrap((req) => {
 }));
 app.put('/api/projects/:id/baseline', wrap((req) => {
   const p = mustProject(req.params.id);
-  p.baselineId = req.body?.baselineId || null;
+  const slot = Number(req.body?.slot || 1);
+  const id = req.body?.baselineId || null;
+  if (slot === 2) p.baselineId2 = id;
+  else if (slot === 3) p.baselineId3 = id;
+  else p.baselineId = id;
   return store.saveProject(p);
 }));
 app.delete('/api/baselines/:bid', wrap((req) => {

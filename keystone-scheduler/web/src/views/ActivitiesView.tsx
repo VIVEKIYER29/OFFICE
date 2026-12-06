@@ -1,86 +1,90 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  activityCosts,
+  BUILTIN_FILTERS,
+  applyFilters,
+  fieldValue,
+  fromMin,
+  makeFieldCtx,
+  onDurationChanged,
   percentComplete,
+  sortActivities,
+  spotlightIds,
   toMin,
   workBetween,
   type Activity,
-  type BaselineActivity,
+  type Baseline,
   type Calendar,
+  type FieldDef,
+  type Layout,
   type LogEntry,
   type Project,
   type Resource,
   type ScheduleOptions,
   type WBSNode,
 } from '@keystone/engine';
-import { api, type BaselineSummary } from '../api';
+import { api, api2 } from '../api';
 import { Modal, type Notify } from '../App';
-import { Gantt } from './Gantt';
+import { Gantt, ROW } from './Gantt';
 import { Details } from './Details';
-import { dateOnly, fmtDate, hpdOf, money, newActivity, round, toDays, uid } from '../util';
+import { BaselineDialog, CellInput, LogList, ProjectDialog, ScheduleDialog } from './dialogs';
+import { ColumnsDialog, DEFAULT_LAYOUT, FiltersDialog, GroupSortDialog, LayoutsDialog } from './layoutDialogs';
+import { CodesDialog, CostAccountsDialog, UdfDialog } from './dictionaries';
+import { excelValue, fmtDate, fmtField, money, newActivity, round, uid } from '../util';
+import { buildXlsx, downloadBytes, type Cell } from '../xlsx';
 
 export type Row =
-  | { kind: 'wbs'; node: WBSNode; depth: number; start: string | null; finish: string | null; tf: number | null; budget: number; count: number }
+  | { kind: 'group'; id: string; label: string; depth: number; start: string | null; finish: string | null; acts: Activity[]; color?: string; node?: WBSNode }
   | { kind: 'act'; act: Activity; depth: number };
 
-interface Col {
-  k: string;
-  l: string;
-  w: number;
-  num?: boolean;
-  edit?: 'text' | 'days' | 'pct';
-}
-const ALL_COLS: Col[] = [
-  { k: 'code', l: 'Activity ID', w: 96, edit: 'text' },
-  { k: 'name', l: 'Activity Name', w: 250, edit: 'text' },
-  { k: 'od', l: 'Original Duration', w: 62, num: true, edit: 'days' },
-  { k: 'rd', l: 'Remaining Duration', w: 66, num: true, edit: 'days' },
-  { k: 'pct', l: 'Activity % Complete', w: 62, num: true, edit: 'pct' },
-  { k: 'start', l: 'Start', w: 92 },
-  { k: 'finish', l: 'Finish', w: 92 },
-  { k: 'tf', l: 'Total Float', w: 52, num: true },
-  { k: 'ff', l: 'Free Float', w: 52, num: true },
-  { k: 'ls', l: 'Late Start', w: 88 },
-  { k: 'lf', l: 'Late Finish', w: 88 },
-  { k: 'bls', l: 'BL Project Start', w: 88 },
-  { k: 'blf', l: 'BL Project Finish', w: 88 },
-  { k: 'vf', l: 'Variance - BL Finish', w: 64, num: true },
-  { k: 'cstr', l: 'Primary Constraint', w: 120 },
-  { k: 'cal', l: 'Calendar', w: 150 },
-  { k: 'budget', l: 'Budgeted Total Cost', w: 100, num: true },
-  { k: 'eac', l: 'At Completion Total Cost', w: 100, num: true },
-];
-const DEFAULT_COLS = ['code', 'name', 'od', 'rd', 'pct', 'start', 'finish', 'tf', 'ff', 'blf', 'vf'];
+type DialogKind =
+  | null
+  | 'schedule'
+  | 'log'
+  | 'baselines'
+  | 'project'
+  | 'columns'
+  | 'filters'
+  | 'groupsort'
+  | 'layouts'
+  | 'codes'
+  | 'udfs'
+  | 'newFormula'
+  | 'accounts'
+  | 'progress'
+  | 'period'
+  | 'level';
+
+const START_KEYS = new Set(['start', 'es', 'ls', 'as', 'res', 'bl1s', 'bl2s', 'bl3s', 'uls']);
+const FINISH_KEYS = new Set(['finish', 'ef', 'lf', 'af', 'ref', 'bl1f', 'bl2f', 'bl3f', 'ulf']);
 
 export function ActivitiesView(props: { projectId: string; calendars: Calendar[]; resources: Resource[]; notify: Notify; onChanged: () => void }) {
   const { calendars, notify } = props;
   const [project, setProjectState] = useState<Project | null>(null);
-  const [baseline, setBaseline] = useState<Map<string, BaselineActivity> | null>(null);
-  const [sel, setSel] = useState<{ kind: 'wbs' | 'act'; id: string } | null>(null);
+  const [baselines, setBaselines] = useState<[Baseline | null, Baseline | null, Baseline | null]>([null, null, null]);
+  const [sel, setSel] = useState<{ kind: 'group' | 'act'; id: string } | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<{ id: string; k: string } | null>(null);
-  const [cols, setCols] = useState<string[]>(DEFAULT_COLS);
-  const [ppd, setPpd] = useState(6);
-  const [showRels, setShowRels] = useState(true);
-  const [showFloat, setShowFloat] = useState(false);
-  const [critOnly, setCritOnly] = useState(false);
   const [search, setSearch] = useState('');
-  const [dialog, setDialog] = useState<null | 'schedule' | 'log' | 'baselines' | 'project' | 'columns'>(null);
+  const [dialog, setDialog] = useState<DialogKind>(null);
+  const [menu, setMenu] = useState<string | null>(null);
   const [log, setLog] = useState<LogEntry[]>([]);
   const [saving, setSaving] = useState(false);
+  const [levelResult, setLevelResult] = useState<null | { delayed: { id: string; code: string; days: number }[]; overAllocated: { resource: string; day: string; demand: number; limit: number }[] }>(null);
   const dirty = useRef(false);
   const saveTimer = useRef<number>();
   const latest = useRef<Project | null>(null);
 
+  // ---------- load / save ----------
+  const loadBaselines = useCallback(async (p: Project) => {
+    const get = (id?: string | null) => (id ? api.baseline(id).catch(() => null) : Promise.resolve(null));
+    setBaselines(await Promise.all([get(p.baselineId), get(p.baselineId2), get(p.baselineId3)]));
+  }, []);
   const load = useCallback(async () => {
     const p = await api.project(props.projectId);
     latest.current = p;
     setProjectState(p);
-    if (p.baselineId) {
-      const b = await api.baseline(p.baselineId).catch(() => null);
-      setBaseline(b ? new Map(b.activities.map((x) => [x.id, x])) : null);
-    } else setBaseline(null);
-  }, [props.projectId]);
+    await loadBaselines(p);
+  }, [props.projectId, loadBaselines]);
   useEffect(() => {
     load().catch((e) => notify(e.message, true));
     api.log(props.projectId).then(setLog);
@@ -99,7 +103,6 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
       setSaving(false);
     }
   }, [notify]);
-
   const setProject = useCallback(
     (fn: (p: Project) => Project) => {
       setProjectState((cur) => {
@@ -115,74 +118,112 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
     [flush],
   );
   useEffect(() => () => void flush(), [flush]);
-
   const updateAct = useCallback(
     (id: string, patch: Partial<Activity>) => setProject((p) => ({ ...p, activities: p.activities.map((a) => (a.id === id ? { ...a, ...patch } : a)) })),
     [setProject],
   );
-
-  const runSchedule = async (dataDate: string, options: ScheduleOptions) => {
-    await flush();
-    try {
-      const r = await api.schedule(props.projectId, dataDate, options);
-      setLog(r.log);
-      if (r.ok) {
-        latest.current = r.project;
-        setProjectState(r.project);
-        notify(`Scheduled. Finish ${fmtDate(r.project.scheduledFinish)}`);
-        props.onChanged();
-      } else {
-        setDialog('log');
-        notify('Scheduling failed – see schedule log', true);
-      }
-      if (r.ok) setDialog(null);
-    } catch (e) {
-      notify((e as Error).message, true);
-    }
+  const replaceProject = (p: Project) => {
+    latest.current = p;
+    setProjectState(p);
+    props.onChanged();
   };
 
-  // ---------- rows ----------
+  // ---------- layout ----------
+  const layout: Layout = useMemo(() => {
+    const l = project?.workingLayout;
+    return l ? { ...DEFAULT_LAYOUT, ...l, bars: { ...DEFAULT_LAYOUT.bars, ...l.bars } } : DEFAULT_LAYOUT;
+  }, [project?.workingLayout]);
+  const setLayout = (patch: Partial<Layout>) => setProject((p) => ({ ...p, workingLayout: { ...layout, ...patch } }));
+
+  // ---------- field context ----------
+  const ctx = useMemo(() => (project ? makeFieldCtx({ project, calendars, baselines, resources: props.resources }) : null), [project, calendars, baselines, props.resources]);
+  const cols = useMemo(() => (ctx ? layout.columns.filter((c) => ctx.fields.has(c.key)).map((c) => ({ ...c, f: ctx.fields.get(c.key)! })) : []), [ctx, layout.columns]);
+  const spotUntil = useMemo(() => (project ? fromMin(toMin(project.dataDate) + (layout.pixelsPerDay <= 2 ? 30 : 7) * 1440) : null), [project, layout.pixelsPerDay]);
+  const spot = useMemo(() => (project && layout.bars.spotlight && spotUntil ? spotlightIds(project, spotUntil) : null), [project, layout.bars.spotlight, spotUntil]);
+
+  // ---------- rows: filter → sort → group ----------
   const rows: Row[] = useMemo(() => {
-    if (!project) return [];
+    if (!project || !ctx) return [];
+    const allFilters = [...BUILTIN_FILTERS, ...(project.filters || [])];
+    const active = layout.filterIds.map((id) => allFilters.find((f) => f.id === id)).filter((f): f is NonNullable<typeof f> => !!f);
+    let acts = applyFilters(project.activities, active, layout.filterMatch, ctx);
     const q = search.trim().toLowerCase();
-    const visible = (a: Activity) =>
-      (!critOnly || a.critical) && (!q || a.code.toLowerCase().includes(q) || a.name.toLowerCase().includes(q));
-    const byWbs = new Map<string | null, Activity[]>();
-    for (const a of project.activities) {
-      const k = a.wbsId && project.wbs.some((w) => w.id === a.wbsId) ? a.wbsId : null;
-      if (!byWbs.has(k)) byWbs.set(k, []);
-      byWbs.get(k)!.push(a);
-    }
-    const sortActs = (xs: Activity[]) =>
-      [...xs].sort((a, b) => (a.start && b.start ? toMin(a.start) - toMin(b.start) : 0) || a.code.localeCompare(b.code, undefined, { numeric: true }));
-    const kids = (pid: string | null) => project.wbs.filter((w) => w.parentId === pid).sort((a, b) => a.seq - b.seq || a.code.localeCompare(b.code, undefined, { numeric: true }));
-    const out: Row[] = [];
-    const walk = (node: WBSNode, depth: number): Activity[] => {
-      const idx = out.length;
-      out.push({ kind: 'wbs', node, depth, start: null, finish: null, tf: null, budget: 0, count: 0 });
-      const acts = sortActs(byWbs.get(node.id) || []).filter(visible);
-      const all: Activity[] = [...acts];
-      const open = !collapsed.has(node.id);
-      if (open) acts.forEach((a) => out.push({ kind: 'act', act: a, depth: depth + 1 }));
-      const childRowsStart = out.length;
-      for (const c of kids(node.id)) all.push(...walk(c, depth + 1));
-      if (!open) out.length = childRowsStart; // hide descendants
-      const r = out[idx] as Extract<Row, { kind: 'wbs' }>;
-      const st = all.map((a) => a.start).filter(Boolean) as string[];
-      const fi = all.map((a) => a.finish).filter(Boolean) as string[];
-      r.start = st.length ? st.reduce((m, x) => (x < m ? x : m)) : null;
-      r.finish = fi.length ? fi.reduce((m, x) => (x > m ? x : m)) : null;
-      const tfs = all.map((a) => a.totalFloat).filter((x): x is number => x != null);
-      r.tf = tfs.length ? Math.min(...tfs) : null;
-      r.budget = all.reduce((s, a) => s + activityCosts(project, a.id).budget, 0);
-      r.count = all.length;
-      if (!all.length && (critOnly || q)) out.length = idx; // hide empty bands while filtering
-      return all;
+    if (q) acts = acts.filter((a) => a.code.toLowerCase().includes(q) || a.name.toLowerCase().includes(q));
+    acts = layout.sort.length
+      ? sortActivities(acts, layout.sort, ctx)
+      : [...acts].sort((a, b) => (a.start && b.start ? toMin(a.start) - toMin(b.start) : 0) || a.code.localeCompare(b.code, undefined, { numeric: true }));
+    const filtering = active.length > 0 || !!q;
+    const span = (xs: Activity[]) => {
+      let s: string | null = null;
+      let f: string | null = null;
+      for (const a of xs) {
+        if (a.start && (!s || a.start < s)) s = a.start;
+        if (a.finish && (!f || a.finish > f)) f = a.finish;
+      }
+      return { start: s, finish: f };
     };
-    sortActs(byWbs.get(null) || []).filter(visible).forEach((a) => out.push({ kind: 'act', act: a, depth: 0 }));
-    for (const w of kids(null)) walk(w, 0);
+    const out: Row[] = [];
+    if (layout.groupBy === 'none') {
+      acts.forEach((a) => out.push({ kind: 'act', act: a, depth: 0 }));
+      return out;
+    }
+    if (layout.groupBy === 'wbs') {
+      const byWbs = new Map<string | null, Activity[]>();
+      const wbsIds = new Set(project.wbs.map((w) => w.id));
+      for (const a of acts) {
+        const k = a.wbsId && wbsIds.has(a.wbsId) ? a.wbsId : null;
+        if (!byWbs.has(k)) byWbs.set(k, []);
+        byWbs.get(k)!.push(a);
+      }
+      const kids = (pid: string | null) => project.wbs.filter((w) => w.parentId === pid).sort((a, b) => a.seq - b.seq || a.code.localeCompare(b.code, undefined, { numeric: true }));
+      const walk = (node: WBSNode, depth: number): Activity[] => {
+        const idx = out.length;
+        out.push({ kind: 'group', id: node.id, label: `${node.code}  ${node.name}`, depth, start: null, finish: null, acts: [], node });
+        const own = byWbs.get(node.id) || [];
+        const all = [...own];
+        const open = !collapsed.has(node.id);
+        if (open) own.forEach((a) => out.push({ kind: 'act', act: a, depth: depth + 1 }));
+        const childStart = out.length;
+        for (const c of kids(node.id)) all.push(...walk(c, depth + 1));
+        if (!open) out.length = childStart;
+        Object.assign(out[idx], span(all), { acts: all });
+        if (!all.length && filtering) out.length = idx;
+        return all;
+      };
+      (byWbs.get(null) || []).forEach((a) => out.push({ kind: 'act', act: a, depth: 0 }));
+      for (const w of kids(null)) walk(w, 0);
+      return out;
+    }
+    // group by code or field
+    const groups = new Map<string, { label: string; color?: string; order: number; acts: Activity[] }>();
+    if (layout.groupBy.startsWith('code:')) {
+      const t = (project.codeTypes || []).find((x) => `code:${x.id}` === layout.groupBy);
+      const vals = new Map((t?.values || []).map((v, i) => [v.id, { v, i }]));
+      for (const a of acts) {
+        const vid = t ? a.codes?.[t.id] : undefined;
+        const hit = vid ? vals.get(vid) : undefined;
+        const key = hit ? hit.v.id : '__none';
+        if (!groups.has(key)) groups.set(key, { label: hit ? `${hit.v.code}  ${hit.v.description}` : `No ${t?.name ?? 'code'}`, color: hit?.v.color, order: hit ? hit.i : 1e9, acts: [] });
+        groups.get(key)!.acts.push(a);
+      }
+    } else {
+      const f = ctx.fields.get(layout.groupBy);
+      for (const a of acts) {
+        const v = f ? fieldValue(f, a, ctx) : null;
+        const label = f ? fmtField(f, v, ctx.hpd(a)) || `No ${f.label}` : '?';
+        const key = String(v ?? '__none');
+        if (!groups.has(key)) groups.set(key, { label: `${f?.label}: ${label}`, order: typeof v === 'number' ? v : 0, acts: [] });
+        groups.get(key)!.acts.push(a);
+      }
+    }
+    const sorted = [...groups.entries()].sort((a, b) => a[1].order - b[1].order || a[1].label.localeCompare(b[1].label, undefined, { numeric: true }));
+    for (const [key, g] of sorted) {
+      const id = `${layout.groupBy}|${key}`;
+      out.push({ kind: 'group', id, label: `${g.label}  (${g.acts.length})`, depth: 0, ...span(g.acts), acts: g.acts, color: g.color });
+      if (!collapsed.has(id)) g.acts.forEach((a) => out.push({ kind: 'act', act: a, depth: 1 }));
+    }
     return out;
-  }, [project, collapsed, critOnly, search]);
+  }, [project, ctx, layout, collapsed, search]);
 
   // ---------- timescale range ----------
   const range = useMemo(() => {
@@ -193,42 +234,44 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
       if (a.finish) ts.push(toMin(a.finish));
       if (a.lateFinish) ts.push(toMin(a.lateFinish));
     }
-    if (baseline) for (const b of baseline.values()) {
-      if (b.start) ts.push(toMin(b.start));
-      if (b.finish) ts.push(toMin(b.finish));
-    }
+    for (const b of baselines)
+      if (b)
+        for (const x of b.activities) {
+          if (x.start) ts.push(toMin(x.start));
+          if (x.finish) ts.push(toMin(x.finish));
+        }
     return { from: Math.min(...ts) - 7 * 1440, to: Math.max(...ts) + 30 * 1440 };
-  }, [project, baseline]);
+  }, [project, baselines]);
 
-  // ---------- keyboard ----------
+  // ---------- actions ----------
   const selectedAct = project && sel?.kind === 'act' ? project.activities.find((a) => a.id === sel.id) || null : null;
   const addActivity = () => {
     if (!project) return;
-    const wbsId = sel?.kind === 'wbs' ? sel.id : selectedAct?.wbsId ?? null;
+    const wbsId = sel?.kind === 'group' && project.wbs.some((w) => w.id === sel.id) ? sel.id : selectedAct?.wbsId ?? null;
     const a = newActivity(project, wbsId);
     setProject((p) => ({ ...p, activities: [...p.activities, a] }));
     setSel({ kind: 'act', id: a.id });
   };
   const addWbs = () => {
     if (!project) return;
-    const parentId = sel?.kind === 'wbs' ? sel.id : null;
+    const parentId = sel?.kind === 'group' && project.wbs.some((w) => w.id === sel.id) ? sel.id : null;
     const siblings = project.wbs.filter((w) => w.parentId === parentId);
     const parent = project.wbs.find((w) => w.id === parentId);
-    const code = (parent ? parent.code + '.' : '') + (siblings.length + 1);
-    const w: WBSNode = { id: uid(), parentId, code, name: 'New WBS', seq: siblings.length + 1 };
-    setProject((p) => ({ ...p, wbs: [...p.wbs, w] }));
-    setSel({ kind: 'wbs', id: w.id });
+    const w: WBSNode = { id: uid(), parentId, code: (parent ? parent.code + '.' : '') + (siblings.length + 1), name: 'New WBS', seq: siblings.length + 1 };
+    setProject((p) => ({ ...p, wbs: [...p.wbs, w], workingLayout: { ...layout, groupBy: 'wbs' } }));
+    setSel({ kind: 'group', id: w.id });
   };
   const del = () => {
     if (!project || !sel) return;
     if (sel.kind === 'act') {
       const a = project.activities.find((x) => x.id === sel.id);
-      if (!a || !confirm(`Delete activity ${a.code}? Its relationships and assignments are removed too.`)) return;
+      if (!a || !confirm(`Delete activity ${a.code}? Its relationships, assignments and expenses are removed too.`)) return;
       setProject((p) => ({
         ...p,
         activities: p.activities.filter((x) => x.id !== a.id),
         relationships: p.relationships.filter((r) => r.predId !== a.id && r.succId !== a.id),
         assignments: p.assignments.filter((x) => x.activityId !== a.id),
+        expenses: (p.expenses || []).filter((x) => x.activityId !== a.id),
       }));
     } else {
       const w = project.wbs.find((x) => x.id === sel.id);
@@ -241,173 +284,392 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
     }
     setSel(null);
   };
+  const runSchedule = async (dataDate: string, options: ScheduleOptions) => {
+    await flush();
+    try {
+      const r = await api.schedule(props.projectId, dataDate, options);
+      setLog(r.log);
+      if (r.ok) {
+        replaceProject(r.project);
+        notify(`Scheduled. Finish ${fmtDate(r.project.scheduledFinish)}${options.levelResources ? ' (levelled)' : ''}`);
+        setDialog(null);
+      } else {
+        setDialog('log');
+        notify('Scheduling failed – see schedule log', true);
+      }
+    } catch (e) {
+      notify((e as Error).message, true);
+    }
+  };
+  const exportExcel = () => {
+    if (!project || !ctx) return;
+    const header = cols.map((c) => c.f.label);
+    const data: Cell[][] = [];
+    const bold = new Set<number>();
+    for (const r of rows) {
+      if (r.kind === 'group') {
+        bold.add(data.length);
+        data.push(cols.map((c, i) => (i === 0 ? `${'  '.repeat(r.depth)}${r.label}` : groupCell(c.f, r, true) as Cell)));
+      } else {
+        const a = r.act;
+        data.push(cols.map((c) => excelValue(c.f, fieldValue(c.f, a, ctx), ctx.hpd(a))));
+      }
+    }
+    downloadBytes(`${project.code.replace(/[^\w.-]/g, '_')}-activities.xlsx`, buildXlsx(project.code, header, data, cols.map((c) => c.width), bold));
+  };
+  const groupCell = (f: FieldDef, r: Extract<Row, { kind: 'group' }>, raw = false): string | number | Date | null => {
+    if (!ctx) return null;
+    if (START_KEYS.has(f.key) || FINISH_KEYS.has(f.key)) {
+      let best: string | null = null;
+      for (const a of r.acts) {
+        const v = fieldValue(f, a, ctx) as string | null;
+        if (v && (!best || (START_KEYS.has(f.key) ? v < best : v > best))) best = v;
+      }
+      return raw ? (best ? new Date(toMin(best) * 60000) : null) : fmtDate(best);
+    }
+    if (f.key === 'tf') {
+      const v = r.acts.map((a) => a.totalFloat).filter((x): x is number => x != null);
+      if (!v.length) return null;
+      const d = round(Math.min(...v) / (ctx.defCal?.hoursPerDay || 8), 2);
+      return raw ? d : String(d);
+    }
+    if (f.key === 'od' && r.start && r.finish) {
+      const d = round(workBetween(ctx.defCal, toMin(r.start), toMin(r.finish)) / 60 / (ctx.defCal?.hoursPerDay || 8), 1);
+      return raw ? d : String(d);
+    }
+    if (f.type === 'cost' || f.type === 'units') {
+      const s = r.acts.reduce((t, a) => t + ((fieldValue(f, a, ctx) as number) || 0), 0);
+      return raw ? s : fmtField(f, s, 8, project?.currency || '');
+    }
+    if (f.key === 'pct' || f.key === 'perfPct') {
+      // budget-weighted (cost) or duration-weighted activity % complete
+      let w = 0;
+      let s = 0;
+      for (const a of r.acts) {
+        const wt = ctx.costs(a.id).budget || a.originalDuration || 0;
+        w += wt;
+        s += wt * percentComplete(a, project!);
+      }
+      const v = w ? s / w : null;
+      return raw ? v : v == null ? '' : `${round(v, 1)}%`;
+    }
+    return null;
+  };
+
+  // ---------- keyboard ----------
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement).tagName;
       if (e.key === 'F9') {
         e.preventDefault();
         setDialog('schedule');
-      } else if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+      } else if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || dialog) return;
       else if (e.key === 'Insert') addActivity();
       else if (e.key === 'Delete') del();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   });
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, [menu]);
 
-  if (!project) return <div className="page muted">Loading project…</div>;
-  const visCols = ALL_COLS.filter((c) => cols.includes(c.k));
-  const gridW = visCols.reduce((s, c) => s + c.w, 0);
-  const cur = project.currency || '';
-  const defCal = calendars.find((c) => c.id === project.defaultCalendarId);
-
-  const cellValue = (a: Activity, k: string): React.ReactNode => {
-    const hpd = hpdOf(calendars, a.calendarId);
-    const bl = baseline?.get(a.id);
-    switch (k) {
-      case 'code':
-        return (
-          <>
-            <span className={'ico ' + (a.type.includes('Milestone') ? 'ms' : a.type === 'LevelOfEffort' ? 'loe' : a.type === 'WBSSummary' ? 'wbs' : 'task' + (a.status === 'Completed' ? ' done' : a.critical ? ' crit' : ''))} />
-            <span className="code">{a.code}</span>
-          </>
-        );
-      case 'name':
-        return a.name;
-      case 'od':
-        return toDays(a.originalDuration, hpd);
-      case 'rd':
-        return toDays(a.remainingDuration, hpd);
-      case 'pct':
-        return round(percentComplete(a, project), 1) + '%';
-      case 'start': {
-        const cs = ['StartOnOrAfter', 'StartOnOrBefore', 'StartOn', 'MandatoryStart'].includes(a.constraint) ? '*' : '';
-        return a.start ? fmtDate(a.start) + (a.actualStart ? ' A' : cs) : '';
-      }
-      case 'finish': {
-        const cs = ['FinishOnOrAfter', 'FinishOnOrBefore', 'FinishOn', 'MandatoryFinish'].includes(a.constraint) ? '*' : '';
-        return a.finish ? fmtDate(a.finish) + (a.actualFinish ? ' A' : cs) : '';
-      }
-      case 'tf':
-        return <span className={(a.totalFloat ?? 0) < 0 ? 'neg' : ''}>{toDays(a.totalFloat, hpd)}</span>;
-      case 'ff':
-        return toDays(a.freeFloat, hpd);
-      case 'ls':
-        return fmtDate(a.lateStart);
-      case 'lf':
-        return fmtDate(a.lateFinish);
-      case 'bls':
-        return fmtDate(bl?.start);
-      case 'blf':
-        return fmtDate(bl?.finish);
-      case 'vf': {
-        if (!bl?.finish || !a.finish) return '';
-        const c = calendars.find((x) => x.id === a.calendarId);
-        if (!c) return '';
-        // P6: Variance - BL Finish = BL finish - current finish (negative = late)
-        const v = round((workBetweenSafe(c, a.finish, bl.finish) / 60) / hpd, 1);
-        return <span className={v < 0 ? 'neg' : ''}>{v}</span>;
-      }
-      case 'cstr':
-        return a.constraint === 'None' ? '' : `${a.constraint.replace(/([A-Z])/g, ' $1').trim()}${a.constraintDate ? ' ' + fmtDate(a.constraintDate) : ''}`;
-      case 'cal':
-        return calendars.find((c) => c.id === a.calendarId)?.name ?? '?';
-      case 'budget':
-        return money(activityCosts(project, a.id).budget, cur);
-      case 'eac':
-        return money(activityCosts(project, a.id).atCompletion, cur);
+  // ---------- column resize / move / sort ----------
+  const resizing = useRef<{ key: string; x: number; w: number } | null>(null);
+  const [liveWidths, setLiveWidths] = useState<Record<string, number>>({});
+  const startResize = (e: React.MouseEvent, key: string, w: number) => {
+    e.preventDefault();
+    e.stopPropagation();
+    resizing.current = { key, x: e.clientX, w };
+    const move = (ev: MouseEvent) => {
+      const r = resizing.current;
+      if (!r) return;
+      setLiveWidths({ [r.key]: Math.max(30, Math.round(r.w + ev.clientX - r.x)) });
+    };
+    const up = (ev: MouseEvent) => {
+      const r = resizing.current;
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', up);
+      resizing.current = null;
+      if (!r) return;
+      const nw = Math.max(30, Math.round(r.w + ev.clientX - r.x));
+      setLiveWidths({});
+      setLayout({ columns: layout.columns.map((c) => (c.key === r.key ? { ...c, width: nw } : c)) });
+    };
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
+  };
+  const autoFit = (key: string) => {
+    if (!ctx) return;
+    const f = ctx.fields.get(key);
+    if (!f) return;
+    const canvas = document.createElement('canvas').getContext('2d')!;
+    canvas.font = '12px Segoe UI, system-ui, Arial';
+    let w = canvas.measureText(f.label).width / 1.6 + 18;
+    for (const r of rows.slice(0, 400)) {
+      const nameShown = layout.columns[1]?.key === 'name';
+      const text =
+        r.kind === 'act'
+          ? fmtField(f, fieldValue(f, r.act, ctx), ctx.hpd(r.act), project?.currency || '')
+          : key === layout.columns[0]?.key
+            ? r.node && nameShown ? r.node.code : r.label
+            : key === 'name' && r.node ? `${r.node.name}  (${r.acts.length})` : '';
+      w = Math.max(w, canvas.measureText(text).width + (key === 'code' ? 18 + r.depth * 12 : 16));
     }
-    return '';
+    setLayout({ columns: layout.columns.map((c) => (c.key === key ? { ...c, width: Math.min(600, Math.ceil(w)) } : c)) });
+  };
+  const dragCol = useRef<string | null>(null);
+  const onDrop = (target: string) => {
+    const src = dragCol.current;
+    dragCol.current = null;
+    if (!src || src === target) return;
+    const c = [...layout.columns];
+    const from = c.findIndex((x) => x.key === src);
+    const [moved] = c.splice(from, 1);
+    c.splice(c.findIndex((x) => x.key === target), 0, moved);
+    setLayout({ columns: c });
+  };
+  const headerClick = (e: React.MouseEvent, key: string) => {
+    const cur = layout.sort.find((s) => s.key === key);
+    if (e.shiftKey) {
+      setLayout({ sort: cur ? layout.sort.map((s) => (s.key === key ? { ...s, dir: s.dir === 'asc' ? 'desc' : 'asc' } : s)) : [...layout.sort, { key, dir: 'asc' }] });
+    } else {
+      setLayout({ sort: !cur ? [{ key, dir: 'asc' }] : cur.dir === 'asc' ? [{ key, dir: 'desc' }] : [] });
+    }
   };
 
-  const commitEdit = (a: Activity, k: string, v: string) => {
+  if (!project || !ctx) return <div className="page muted">Loading project…</div>;
+  const widthOf = (c: { key: string; width: number }) => liveWidths[c.key] ?? c.width;
+  const gridW = cols.reduce((s, c) => s + widthOf(c), 0);
+  const cur = project.currency || '';
+  const activeFilters = layout.filterIds.length;
+  const editable = (f: FieldDef) => f.editable || (f.key.startsWith('udf:') && f.editable !== false);
+
+  const cellText = (a: Activity, f: FieldDef): React.ReactNode => {
+    const v = fieldValue(f, a, ctx);
+    if (f.key === 'code')
+      return (
+        <>
+          <span className={'ico ' + (a.type.includes('Milestone') ? 'ms' : a.type === 'LevelOfEffort' ? 'loe' : a.type === 'WBSSummary' ? 'wbs' : 'task' + (a.status === 'Completed' ? ' done' : a.critical ? ' crit' : ''))} />
+          <span className="code">{a.code}</span>
+        </>
+      );
+    let t = fmtField(f, v, ctx.hpd(a), cur);
+    if (f.key === 'start' && v) t += a.actualStart ? ' A' : ['StartOnOrAfter', 'StartOnOrBefore', 'StartOn', 'MandatoryStart'].includes(a.constraint) ? '*' : '';
+    if (f.key === 'finish' && v) t += a.actualFinish ? ' A' : ['FinishOnOrAfter', 'FinishOnOrBefore', 'FinishOn', 'MandatoryFinish'].includes(a.constraint) ? '*' : '';
+    const neg = typeof v === 'number' && v < 0 && (f.type === 'float' || f.type === 'duration' || f.type === 'cost' || f.key.startsWith('udf:'));
+    return neg ? <span className="neg">{t}</span> : t === '#ERR' ? <span className="neg" title={f.description}>#ERR</span> : t;
+  };
+  const editInit = (a: Activity, f: FieldDef) => {
+    const v = fieldValue(f, a, ctx);
+    if (f.type === 'duration') return String(round((v as number) / ctx.hpd(a), 2));
+    if (f.type === 'pct') return String(round(v as number, 1));
+    if (f.type === 'date') return v ? String(v).slice(0, 10) : '';
+    return v == null ? '' : String(v);
+  };
+  const commitEdit = (a: Activity, f: FieldDef, raw: string) => {
     setEditing(null);
-    const hpd = hpdOf(calendars, a.calendarId);
-    if (k === 'code') updateAct(a.id, { code: v });
-    else if (k === 'name') updateAct(a.id, { name: v });
-    else if (k === 'od') {
+    const hpd = ctx.hpd(a);
+    const v = raw.trim();
+    if (f.key === 'code') return v && updateAct(a.id, { code: v });
+    if (f.key === 'name') return updateAct(a.id, { name: raw });
+    if (f.key === 'od') {
       const h = Number(v) * hpd;
       if (isNaN(h) || h < 0) return;
-      updateAct(a.id, a.status === 'NotStarted' ? { originalDuration: h, remainingDuration: h } : { originalDuration: h });
-    } else if (k === 'rd') {
+      if (a.status === 'NotStarted')
+        setProject((p) => ({ ...p, activities: p.activities.map((x) => (x.id === a.id ? { ...x, originalDuration: h, remainingDuration: h } : x)), assignments: onDurationChanged(p, a.id, a.remainingDuration, h) }));
+      else updateAct(a.id, { originalDuration: h });
+      return;
+    }
+    if (f.key === 'rd') {
       const h = Number(v) * hpd;
-      if (!isNaN(h) && h >= 0 && a.status !== 'Completed') updateAct(a.id, { remainingDuration: h });
-    } else if (k === 'pct') {
+      if (isNaN(h) || h < 0 || a.status === 'Completed') return;
+      setProject((p) => ({ ...p, activities: p.activities.map((x) => (x.id === a.id ? { ...x, remainingDuration: h } : x)), assignments: onDurationChanged(p, a.id, a.remainingDuration, h) }));
+      return;
+    }
+    if (f.key === 'pct') {
       const n = Math.max(0, Math.min(100, Number(v.replace('%', ''))));
       if (isNaN(n)) return;
-      if (a.percentCompleteType === 'Physical') updateAct(a.id, { physicalPercent: n });
-      else if (a.percentCompleteType === 'Duration') {
+      if (a.percentCompleteType === 'Physical') {
+        if (a.steps?.length && project.scheduleOptions.percentFromSteps !== false) return notify('This activity has steps: % complete comes from the Steps tab.', true);
+        updateAct(a.id, { physicalPercent: n });
+      } else if (a.percentCompleteType === 'Duration') {
         if (a.status === 'NotStarted' && n > 0) return notify('Mark the activity as Started (Status tab) before entering progress.', true);
         updateAct(a.id, { remainingDuration: (a.originalDuration * (100 - n)) / 100 });
       } else notify('Units % complete is driven by actual/remaining units on the Resources tab.', true);
+      return;
+    }
+    if (f.key.startsWith('udf:')) {
+      const id = f.key.slice(4);
+      const def = (project.udfs || []).find((u) => u.id === id);
+      if (!def || def.dataType === 'Formula') return;
+      let val: string | number | null = v;
+      if (def.dataType === 'Number' || def.dataType === 'Cost') val = v === '' ? null : Number(v);
+      if (def.dataType === 'Date') val = v ? `${v.slice(0, 10)}T08:00` : null;
+      if (typeof val === 'number' && isNaN(val)) return notify('Enter a number', true);
+      updateAct(a.id, { udf: { ...(a.udf || {}), [id]: val } });
     }
   };
-  const wbsEdit = (w: WBSNode, k: string, v: string) => {
-    setEditing(null);
-    setProject((p) => ({ ...p, wbs: p.wbs.map((x) => (x.id === w.id ? { ...x, [k === 'code' ? 'code' : 'name']: v } : x)) }));
-  };
+
+  const MenuBtn = (p2: { id: string; label: string; items: ([string, () => void, boolean?] | '-')[] }) => (
+    <div className="menu" onClick={(e) => e.stopPropagation()}>
+      <button className={'btn' + (menu === p2.id ? ' on' : '')} onClick={() => setMenu(menu === p2.id ? null : p2.id)}>{p2.label} ▾</button>
+      {menu === p2.id && (
+        <div className="dropdown">
+          {p2.items.map((it, i) =>
+            it === '-' ? (
+              <div key={i} className="sep" />
+            ) : (
+              <button key={i} onClick={() => (setMenu(null), it[1]())}>
+                {it[2] !== undefined ? <span className="tick">{it[2] ? '✔' : ''}</span> : null}
+                {it[0]}
+              </button>
+            ),
+          )}
+        </div>
+      )}
+    </div>
+  );
+  const bars = layout.bars;
+  const setBar = (k: keyof Layout['bars']) => setLayout({ bars: { ...bars, [k]: !bars[k] } });
 
   return (
     <div className="workspace">
       <div className="toolbar">
         <button className="btn primary" onClick={() => setDialog('schedule')}>Schedule<span className="kbd" style={{ color: '#dbe7f5', borderColor: '#7aa6d6' }}>F9</span></button>
+        <MenuBtn
+          id="tools"
+          label="Tools"
+          items={[
+            ['Schedule… (F9)', () => setDialog('schedule')],
+            ['Level Resources…', () => setDialog('level')],
+            ['Update Progress…', () => setDialog('progress')],
+            ['Store Period Performance…', () => setDialog('period')],
+            '-',
+            ['Schedule Log', () => setDialog('log')],
+          ]}
+        />
         <div className="sep" />
         <button className="btn" onClick={addActivity}>+ Activity<span className="kbd">Ins</span></button>
         <button className="btn" onClick={addWbs}>+ WBS</button>
-        <button className="btn danger" disabled={!sel} onClick={del}>Delete<span className="kbd">Del</span></button>
+        <button className="btn danger" disabled={!sel} onClick={del}>Delete</button>
         <div className="sep" />
-        <button className="btn" onClick={() => setDialog('project')}>Project…</button>
-        <button className="btn" onClick={() => setDialog('baselines')}>Baselines…</button>
-        <button className="btn" onClick={() => setDialog('log')}>Schedule Log</button>
-        <button className="btn" onClick={() => setDialog('columns')}>Columns…</button>
+        <MenuBtn
+          id="layout"
+          label="Layout"
+          items={[
+            ['Open / Save Layouts…', () => setDialog('layouts')],
+            ['Columns…', () => setDialog('columns')],
+            ['New formula column…', () => setDialog('newFormula')],
+            ['Group and Sort…', () => setDialog('groupsort')],
+            ['Filters…', () => setDialog('filters')],
+            '-',
+            ['Relationship lines', () => setBar('relationships'), bars.relationships],
+            ['Baseline bars', () => setBar('baseline'), bars.baseline],
+            ['Float bars', () => setBar('float'), bars.float],
+            ['% complete bars', () => setBar('progress'), bars.progress],
+            ['Bar labels', () => setBar('labels'), bars.labels],
+            ['Progress spotlight', () => setBar('spotlight'), bars.spotlight],
+            '-',
+            ['Expand all', () => setCollapsed(new Set())],
+            ['Collapse all', () => setCollapsed(new Set(rows.filter((r) => r.kind === 'group').map((r) => (r as Extract<Row, { kind: 'group' }>).id)))],
+          ]}
+        />
+        <button className={'btn' + (activeFilters ? ' on' : '')} onClick={() => setDialog('filters')}>Filters{activeFilters ? ` (${activeFilters})` : ''}</button>
+        <MenuBtn
+          id="project"
+          label="Project"
+          items={[
+            ['Project Details…', () => setDialog('project')],
+            ['Baselines…', () => setDialog('baselines')],
+            ['Activity Codes…', () => setDialog('codes')],
+            ['User Defined Fields…', () => setDialog('udfs')],
+            ['Cost Accounts…', () => setDialog('accounts')],
+            '-',
+            ['Export to Excel (current layout)', exportExcel],
+            ['Print…', () => window.print()],
+          ]}
+        />
         <div className="sep" />
-        <input className="in" placeholder="Find activity…" value={search} onChange={(e) => setSearch(e.target.value)} style={{ width: 150 }} />
-        <button className={'btn' + (critOnly ? ' on' : '')} onClick={() => setCritOnly(!critOnly)}>Critical only</button>
-        <button className={'btn' + (showRels ? ' on' : '')} onClick={() => setShowRels(!showRels)}>Relationships</button>
-        <button className={'btn' + (showFloat ? ' on' : '')} onClick={() => setShowFloat(!showFloat)}>Float bars</button>
-        <select className="in" value={ppd} onChange={(e) => setPpd(Number(e.target.value))}>
+        <input className="in" placeholder="Find activity…" value={search} onChange={(e) => setSearch(e.target.value)} style={{ width: 140 }} />
+        <select className="in" value={layout.pixelsPerDay} onChange={(e) => setLayout({ pixelsPerDay: Number(e.target.value) })} title="Timescale">
           <option value={24}>Days</option>
           <option value={6}>Weeks</option>
           <option value={2}>Months</option>
           <option value={0.7}>Quarters</option>
+          <option value={0.25}>Years</option>
         </select>
+        <button className={'btn' + (bars.spotlight ? ' on' : '')} onClick={() => setBar('spotlight')} title="Highlight work due before the next period">Spotlight</button>
+        <button className="btn" onClick={exportExcel} title="Export the activity table to Excel">Excel</button>
         <div className="grow" />
         <span className="muted">
-          DD {fmtDate(project.dataDate)} · Finish {fmtDate(project.scheduledFinish)} {saving ? '· saving…' : dirty.current ? '· unsaved' : ''}
+          DD {fmtDate(project.dataDate)} · Finish {fmtDate(project.scheduledFinish)}{project.leveled ? ' · levelled' : ''} · {rows.filter((r) => r.kind === 'act').length}/{project.activities.length} shown {saving ? '· saving…' : ''}
         </span>
       </div>
       <div className="sheet">
         <div className="sheet-inner">
           <div className="grid" style={{ width: gridW }}>
             <div className="hdr">
-              {visCols.map((c) => (
-                <div key={c.k} style={{ width: c.w, justifyContent: c.num ? 'flex-end' : undefined, textAlign: c.num ? 'right' : undefined }}>{c.l}</div>
-              ))}
+              {cols.map((c) => {
+                const s = layout.sort.findIndex((x) => x.key === c.key);
+                return (
+                  <div
+                    key={c.key}
+                    className="hc"
+                    style={{ width: widthOf(c), justifyContent: c.f.type !== 'text' && c.f.type !== 'date' && c.f.type !== 'bool' ? 'flex-end' : undefined }}
+                    title={`${c.f.label}${c.f.description ? '\n' + c.f.description : ''}\nClick to sort, drag to move, drag edge to resize, double-click edge to fit`}
+                    draggable
+                    onDragStart={(e) => {
+                      if (resizing.current) return e.preventDefault();
+                      dragCol.current = c.key;
+                    }}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={() => onDrop(c.key)}
+                    onClick={(e) => headerClick(e, c.key)}
+                  >
+                    <span className="hl">{c.f.label}</span>
+                    {s >= 0 && <span className="sortmark">{layout.sort[s].dir === 'asc' ? '▲' : '▼'}{layout.sort.length > 1 ? s + 1 : ''}</span>}
+                    <span className="rz" draggable={false} onDragStart={(e) => (e.preventDefault(), e.stopPropagation())} onMouseDown={(e) => startResize(e, c.key, widthOf(c))} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => (e.stopPropagation(), autoFit(c.key))} />
+                  </div>
+                );
+              })}
             </div>
             {rows.map((r) => {
-              if (r.kind === 'wbs') {
-                const isSel = sel?.kind === 'wbs' && sel.id === r.node.id;
+              if (r.kind === 'group') {
+                const isSel = sel?.kind === 'group' && sel.id === r.id;
+                const isWbs = !!r.node;
                 return (
-                  <div key={'w' + r.node.id} className={`r wbs d${r.depth}${isSel ? ' sel' : ''}`} onClick={() => setSel({ kind: 'wbs', id: r.node.id })}>
-                    {visCols.map((c) => {
+                  <div key={'g' + r.id} className={`r wbs d${r.depth}${isSel ? ' sel' : ''}`} onClick={() => setSel({ kind: 'group', id: r.id })}>
+                    {cols.map((c, i) => {
                       let v: React.ReactNode = '';
-                      if (c.k === 'code')
+                      if (i === 0)
                         v = (
-                          <span style={{ paddingLeft: r.depth * 12, display: 'flex', alignItems: 'center', minWidth: 0 }}>
-                            <span className="tw" onClick={(e) => { e.stopPropagation(); const n = new Set(collapsed); n.has(r.node.id) ? n.delete(r.node.id) : n.add(r.node.id); setCollapsed(n); }}>
-                              {collapsed.has(r.node.id) ? '▸' : '▾'}
+                          <span style={{ paddingLeft: r.depth * 12, display: 'flex', alignItems: 'center', minWidth: 0, gap: 2 }}>
+                            <span className="tw" onClick={(e) => { e.stopPropagation(); const n = new Set(collapsed); n.has(r.id) ? n.delete(r.id) : n.add(r.id); setCollapsed(n); }}>
+                              {collapsed.has(r.id) ? '▸' : '▾'}
                             </span>
-                            {editing?.id === r.node.id && editing.k === 'code' ? <CellInput init={r.node.code} onDone={(v2) => wbsEdit(r.node, 'code', v2)} onCancel={() => setEditing(null)} /> : r.node.code}
+                            {r.color && <span className="ico" style={{ background: r.color, borderRadius: 2 }} />}
+                            {isWbs && editing?.id === r.id && editing.k === 'code' ? (
+                              <CellInput init={r.node!.code} onDone={(v2) => (setEditing(null), setProject((p) => ({ ...p, wbs: p.wbs.map((w) => (w.id === r.id ? { ...w, code: v2 } : w)) })))} onCancel={() => setEditing(null)} />
+                            ) : isWbs && cols[1]?.key === 'name' ? (
+                              r.node!.code
+                            ) : (
+                              r.label
+                            )}
                           </span>
                         );
-                      else if (c.k === 'name')
-                        v = editing?.id === r.node.id && editing.k === 'name' ? <CellInput init={r.node.name} onDone={(v2) => wbsEdit(r.node, 'name', v2)} onCancel={() => setEditing(null)} /> : `${r.node.name}  (${r.count})`;
-                      else if (c.k === 'start') v = fmtDate(r.start);
-                      else if (c.k === 'finish') v = fmtDate(r.finish);
-                      else if (c.k === 'tf') v = <span className={(r.tf ?? 0) < 0 ? 'neg' : ''}>{toDays(r.tf, defCal?.hoursPerDay || 8)}</span>;
-                      else if (c.k === 'budget') v = money(r.budget, cur);
+                      else if (c.key === 'name' && isWbs)
+                        v = editing?.id === r.id && editing.k === 'name' ? (
+                          <CellInput init={r.node!.name} onDone={(v2) => (setEditing(null), setProject((p) => ({ ...p, wbs: p.wbs.map((w) => (w.id === r.id ? { ...w, name: v2 } : w)) })))} onCancel={() => setEditing(null)} />
+                        ) : (
+                          `${r.node!.name}  (${r.acts.length})`
+                        );
+                      else v = groupCell(c.f, r) as React.ReactNode;
                       return (
-                        <div key={c.k} className={c.num ? 'num' : ''} style={{ width: c.w }} onDoubleClick={() => (c.k === 'code' || c.k === 'name') && setEditing({ id: r.node.id, k: c.k })}>
+                        <div key={c.key} className={c.f.type !== 'text' && c.f.type !== 'date' ? 'num' : ''} style={{ width: widthOf(c) }} onDoubleClick={() => isWbs && (c.key === 'code' || c.key === 'name') && setEditing({ id: r.id, k: c.key })}>
                           {v}
                         </div>
                       );
@@ -418,45 +680,43 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
               const a = r.act;
               const isSel = sel?.kind === 'act' && sel.id === a.id;
               return (
-                <div key={a.id} className={'r' + (isSel ? ' sel' : '') + (a.critical ? ' crit' : '')} onClick={() => setSel({ kind: 'act', id: a.id })}>
-                  {visCols.map((c) => (
+                <div key={a.id} className={'r' + (isSel ? ' sel' : '') + (a.critical ? ' crit' : '') + (spot?.has(a.id) ? ' spot' : '')} onClick={() => setSel({ kind: 'act', id: a.id })}>
+                  {cols.map((c) => (
                     <div
-                      key={c.k}
-                      className={c.num ? 'num' : ''}
-                      style={{ width: c.w, paddingLeft: c.k === 'code' ? 6 + r.depth * 12 : undefined }}
-                      title={c.k === 'name' ? a.name : undefined}
-                      onDoubleClick={() => c.edit && setEditing({ id: a.id, k: c.k })}
+                      key={c.key}
+                      className={c.f.type !== 'text' && c.f.type !== 'date' && c.f.type !== 'bool' ? 'num' : ''}
+                      style={{ width: widthOf(c), paddingLeft: c.key === 'code' ? 6 + r.depth * 12 : undefined }}
+                      title={c.key === 'name' ? a.name : undefined}
+                      onDoubleClick={() => editable(c.f) && setEditing({ id: a.id, k: c.key })}
                     >
-                      {editing?.id === a.id && editing.k === c.k ? (
-                        <CellInput
-                          init={c.k === 'code' ? a.code : c.k === 'name' ? a.name : c.k === 'pct' ? String(round(percentComplete(a, project), 1)) : String(cellValue(a, c.k))}
-                          onDone={(v) => commitEdit(a, c.k, v)}
-                          onCancel={() => setEditing(null)}
-                        />
+                      {editing?.id === a.id && editing.k === c.key ? (
+                        <CellInput init={editInit(a, c.f)} onDone={(v) => commitEdit(a, c.f, v)} onCancel={() => setEditing(null)} />
                       ) : (
-                        cellValue(a, c.k)
+                        cellText(a, c.f)
                       )}
                     </div>
                   ))}
                 </div>
               );
             })}
-            {!rows.length && <div className="muted" style={{ padding: 16 }}>No activities. Use “+ WBS” and “+ Activity” (Insert key) to build the schedule.</div>}
+            {!rows.length && <div className="muted" style={{ padding: 16 }}>{project.activities.length ? 'No activities match the current filters.' : 'No activities. Use “+ WBS” and “+ Activity” (Insert key) to build the schedule.'}</div>}
           </div>
           <Gantt
             rows={rows}
             project={project}
-            baseline={baseline}
+            baseline={ctx.bl1}
+            baseline2={ctx.bl2}
             from={range.from}
             to={range.to}
-            ppd={ppd}
-            showRels={showRels}
-            showFloat={showFloat}
+            ppd={layout.pixelsPerDay}
+            bars={bars}
+            spotlightUntil={spotUntil}
             selectedId={sel?.kind === 'act' ? sel.id : null}
-            onSelect={(r) => setSel(r.kind === 'act' ? { kind: 'act', id: r.act.id } : { kind: 'wbs', id: r.node.id })}
-            calendar={defCal}
+            onSelect={(r) => setSel(r.kind === 'act' ? { kind: 'act', id: r.act.id } : { kind: 'group', id: r.id })}
+            calendar={ctx.defCal}
           />
         </div>
+        <div style={{ height: ROW }} />
       </div>
       {selectedAct && (
         <Details
@@ -490,230 +750,201 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
           notify={notify}
         />
       )}
-      {dialog === 'columns' && (
-        <Modal title="Columns" onClose={() => setDialog(null)} footer={<button className="btn" onClick={() => setCols(DEFAULT_COLS)}>Default</button>}>
-          <div className="form">
-            {ALL_COLS.map((c) => (
-              <label key={c.k} className="chk">
-                <input type="checkbox" checked={cols.includes(c.k)} disabled={c.k === 'code'} onChange={(e) => setCols(e.target.checked ? ALL_COLS.map((x) => x.k).filter((k) => k === c.k || cols.includes(k)) : cols.filter((k) => k !== c.k))} />
-                <span>{c.l}</span>
-              </label>
-            ))}
-          </div>
-        </Modal>
+      {dialog === 'columns' && <ColumnsDialog layout={layout} ctx={ctx} onClose={() => setDialog(null)} onNewFormula={() => setDialog('newFormula')} onApply={(c) => (setLayout({ columns: c }), setDialog(null))} />}
+      {dialog === 'filters' && (
+        <FiltersDialog
+          project={project}
+          layout={layout}
+          ctx={ctx}
+          onClose={() => setDialog(null)}
+          onApply={(ids, match, userFilters) => {
+            setProject((p) => ({ ...p, filters: userFilters, workingLayout: { ...layout, filterIds: ids, filterMatch: match } }));
+            setDialog(null);
+          }}
+        />
+      )}
+      {dialog === 'groupsort' && <GroupSortDialog layout={layout} ctx={ctx} project={project} onClose={() => setDialog(null)} onApply={(g, s) => (setLayout({ groupBy: g, sort: s }), setCollapsed(new Set()), setDialog(null))} />}
+      {dialog === 'layouts' && (
+        <LayoutsDialog
+          project={project}
+          current={layout}
+          onClose={() => setDialog(null)}
+          onOpen={(l) => setLayout(l)}
+          onSave={(layouts, activeId) => setProject((p) => ({ ...p, layouts, activeLayoutId: activeId }))}
+        />
+      )}
+      {dialog === 'codes' && <CodesDialog project={project} onClose={() => setDialog(null)} onSave={(t) => (setProject((p) => ({ ...p, codeTypes: t })), setDialog(null))} />}
+      {(dialog === 'udfs' || dialog === 'newFormula') && (
+        <UdfDialog
+          project={project}
+          calendars={calendars}
+          ctx={ctx}
+          startNewFormula={dialog === 'newFormula'}
+          onClose={() => setDialog(null)}
+          onSave={(udfs, addKey) => {
+            setProject((p) => {
+              const l = p.workingLayout ? { ...DEFAULT_LAYOUT, ...p.workingLayout } : DEFAULT_LAYOUT;
+              const columns = addKey && !l.columns.some((c) => c.key === addKey) ? [...l.columns, { key: addKey, width: 90 }] : l.columns;
+              return { ...p, udfs, workingLayout: { ...l, columns } };
+            });
+            setDialog(null);
+          }}
+        />
+      )}
+      {dialog === 'accounts' && <CostAccountsDialog project={project} onClose={() => setDialog(null)} onSave={(c) => (setProject((p) => ({ ...p, costAccounts: c })), setDialog(null))} />}
+      {dialog === 'progress' && (
+        <UpdateProgressDialog
+          project={project}
+          onClose={() => setDialog(null)}
+          onRun={async (dd) => {
+            await flush();
+            try {
+              const r = await api2.updateProgress(project.id, dd);
+              setLog(r.log);
+              replaceProject(r.project);
+              notify(`Progress updated on ${r.updated} activities and rescheduled. New data date ${fmtDate(dd)}.`);
+              setDialog(null);
+            } catch (e) {
+              notify((e as Error).message, true);
+            }
+          }}
+        />
+      )}
+      {dialog === 'period' && (
+        <PeriodDialog
+          project={project}
+          onClose={() => setDialog(null)}
+          onRun={async (name) => {
+            await flush();
+            try {
+              replaceProject(await api2.storePeriod(project.id, name));
+              notify(`Period performance stored for data date ${fmtDate(project.dataDate)}. See Reports → Period Performance.`);
+              setDialog(null);
+            } catch (e) {
+              notify((e as Error).message, true);
+            }
+          }}
+        />
+      )}
+      {dialog === 'level' && (
+        <LevelDialog
+          result={levelResult}
+          onClose={() => (setDialog(null), setLevelResult(null))}
+          onRun={async (withinFloat) => {
+            await flush();
+            try {
+              const r = await api2.level(project.id, withinFloat);
+              setLog(r.log);
+              if (r.ok) replaceProject(r.project);
+              setLevelResult({ delayed: r.delayed, overAllocated: r.overAllocated });
+            } catch (e) {
+              notify((e as Error).message, true);
+            }
+          }}
+        />
       )}
     </div>
   );
 }
 
-function workBetweenSafe(c: Calendar, a: string, b: string) {
-  try {
-    return workBetween(c, toMin(a), toMin(b));
-  } catch {
-    return 0;
-  }
-}
-
-function CellInput(props: { init: string; onDone: (v: string) => void; onCancel: () => void }) {
-  const [v, setV] = useState(props.init);
-  return (
-    <input
-      className="cell"
-      autoFocus
-      value={v}
-      onChange={(e) => setV(e.target.value)}
-      onFocus={(e) => e.target.select()}
-      onBlur={() => props.onDone(v)}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter') props.onDone(v);
-        if (e.key === 'Escape') props.onCancel();
-      }}
-      onClick={(e) => e.stopPropagation()}
-    />
-  );
-}
-
-function LogList({ log, project }: { log: LogEntry[]; project: Project }) {
-  const byId = new Map(project.activities.map((a) => [a.id, a.code]));
-  if (!log.length) return <p className="muted">The project has not been scheduled yet. Press F9.</p>;
-  return (
-    <ul className="log">
-      {log.map((l, i) => (
-        <li key={i}>
-          <span className={'lv ' + l.level}>{l.level}</span>
-          <div>
-            <b>{l.category}:</b> {l.message}
-            {l.activityIds && l.activityIds.length > 0 && (
-              <div className="muted" style={{ marginTop: 2 }}>
-                {l.activityIds.slice(0, 40).map((id) => byId.get(id) || id).join(', ')}
-                {l.activityIds.length > 40 ? ' …' : ''}
-              </div>
-            )}
-          </div>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function ScheduleDialog(props: { project: Project; onClose: () => void; onRun: (dd: string, o: ScheduleOptions) => void }) {
-  const [dd, setDd] = useState(dateOnly(props.project.dataDate));
-  const [ddTime, setDdTime] = useState(props.project.dataDate.slice(11, 16) || '08:00');
-  const [o, setO] = useState<ScheduleOptions>({ ...props.project.scheduleOptions });
-  const radio = <K extends keyof ScheduleOptions>(k: K, opts: [ScheduleOptions[K], string][]) => (
-    <div className="radio">
-      {opts.map(([v, l]) => (
-        <label key={String(v)}>
-          <input type="radio" checked={o[k] === v} onChange={() => setO({ ...o, [k]: v })} /> {l}
-        </label>
-      ))}
-    </div>
-  );
+// ---------------------------------------------------------------- progress dialogs
+function UpdateProgressDialog(props: { project: Project; onClose: () => void; onRun: (dd: string) => void }) {
+  const next = fromMin(toMin(props.project.dataDate) + 7 * 1440);
+  const [d, setD] = useState(next.slice(0, 10));
+  const [t, setT] = useState(props.project.dataDate.slice(11, 16) || '08:00');
   return (
     <Modal
-      title="Schedule"
-      width={620}
-      onClose={props.onClose}
-      footer={
-        <>
-          <button className="btn" onClick={props.onClose}>Close</button>
-          <button className="btn primary" onClick={() => props.onRun(`${dd}T${ddTime}`, o)}>Schedule</button>
-        </>
-      }
-    >
-      <fieldset>
-        <legend>Current Data Date</legend>
-        <div className="inline">
-          <input className="in" type="date" value={dd} onChange={(e) => setDd(e.target.value)} />
-          <input className="in" type="time" value={ddTime} onChange={(e) => setDdTime(e.target.value)} />
-        </div>
-      </fieldset>
-      <div className="cols2">
-        <div>
-          <fieldset>
-            <legend>When scheduling progressed activities use</legend>
-            {radio('outOfSequence', [
-              ['RetainedLogic', 'Retained Logic'],
-              ['ProgressOverride', 'Progress Override'],
-              ['ActualDates', 'Actual Dates'],
-            ])}
-          </fieldset>
-          <fieldset>
-            <legend>Define critical activities as</legend>
-            {radio('criticalDefinition', [
-              ['TotalFloat', 'Total Float less than or equal to'],
-              ['LongestPath', 'Longest Path'],
-            ])}
-            <div className="inline">
-              <input className="in" type="number" step="0.5" style={{ width: 80 }} disabled={o.criticalDefinition !== 'TotalFloat'} value={o.criticalFloatThreshold / 8} onChange={(e) => setO({ ...o, criticalFloatThreshold: Number(e.target.value) * 8 })} /> days (8 h/d)
-            </div>
-          </fieldset>
-        </div>
-        <div>
-          <fieldset>
-            <legend>Compute Total Float as</legend>
-            {radio('totalFloatMode', [
-              ['Start', 'Start Float = Late Start − Early Start'],
-              ['Finish', 'Finish Float = Late Finish − Early Finish'],
-              ['Smallest', 'Smallest of Start Float and Finish Float'],
-            ])}
-          </fieldset>
-          <fieldset>
-            <legend>Calendar for scheduling Relationship Lag</legend>
-            <select className="in" value={o.lagCalendar} onChange={(e) => setO({ ...o, lagCalendar: e.target.value as ScheduleOptions['lagCalendar'] })}>
-              <option value="Predecessor">Predecessor Activity Calendar</option>
-              <option value="Successor">Successor Activity Calendar</option>
-              <option value="24Hour">24 Hour Calendar</option>
-              <option value="ProjectDefault">Project Default Calendar</option>
-            </select>
-          </fieldset>
-          <label className="chk" style={{ display: 'flex', gap: 6 }}>
-            <input type="checkbox" checked={o.makeOpenEndedCritical} onChange={(e) => setO({ ...o, makeOpenEndedCritical: e.target.checked })} /> Make open-ended activities critical
-          </label>
-        </div>
-      </div>
-    </Modal>
-  );
-}
-
-function ProjectDialog(props: { project: Project; calendars: Calendar[]; onClose: () => void; onSave: (patch: Partial<Project>) => void }) {
-  const p = props.project;
-  const [f, setF] = useState({ code: p.code, name: p.name, plannedStart: dateOnly(p.plannedStart), mustFinishBy: dateOnly(p.mustFinishBy), defaultCalendarId: p.defaultCalendarId, currency: p.currency || '' });
-  return (
-    <Modal
-      title="Project Details"
+      title="Update Progress"
+      width={520}
       onClose={props.onClose}
       footer={
         <>
           <button className="btn" onClick={props.onClose}>Cancel</button>
-          <button className="btn primary" onClick={() => props.onSave({ ...f, plannedStart: f.plannedStart + 'T08:00', mustFinishBy: f.mustFinishBy ? f.mustFinishBy + 'T17:00' : null })}>Save</button>
+          <button className="btn primary" disabled={!d || `${d}T${t}` <= props.project.dataDate} onClick={() => props.onRun(`${d}T${t}`)}>Apply</button>
         </>
       }
     >
-      <div className="form">
-        <label><span>Project ID</span><input className="in" value={f.code} onChange={(e) => setF({ ...f, code: e.target.value })} /></label>
-        <label><span>Project Name</span><input className="in" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
-        <label><span>Planned Start</span><input className="in" type="date" value={f.plannedStart} onChange={(e) => setF({ ...f, plannedStart: e.target.value })} /></label>
-        <label><span>Must Finish By</span><input className="in" type="date" value={f.mustFinishBy} onChange={(e) => setF({ ...f, mustFinishBy: e.target.value })} /></label>
+      <p>Statuses every activity planned to happen before the new data date <b>exactly as currently scheduled</b>: actual starts, actual finishes, remaining durations and resource actual units, then reschedules. Use it for a quick update, then correct activities that did not go to plan.</p>
+      <div className="form" style={{ gridTemplateColumns: '1fr 1fr' }}>
+        <label><span>Current data date</span><div className="ro">{fmtDate(props.project.dataDate, true)}</div></label>
         <label>
-          <span>Default Calendar</span>
-          <select className="in" value={f.defaultCalendarId} onChange={(e) => setF({ ...f, defaultCalendarId: e.target.value })}>
-            {props.calendars.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </select>
+          <span>New data date</span>
+          <div className="inline">
+            <input className="in" type="date" value={d} onChange={(e) => setD(e.target.value)} />
+            <input className="in" type="time" value={t} onChange={(e) => setT(e.target.value)} style={{ width: 90 }} />
+          </div>
         </label>
-        <label><span>Currency</span><input className="in" value={f.currency} onChange={(e) => setF({ ...f, currency: e.target.value })} /></label>
       </div>
-      <p className="muted">Must Finish By sets the late finish of activities without successors (P6 behaviour). Leave blank to use the project’s early finish.</p>
+      <p className="muted">Tip: Store Period Performance before updating, so this period's actuals can be reported separately.</p>
     </Modal>
   );
 }
 
-function BaselineDialog(props: { project: Project; onClose: () => void; before: () => Promise<void>; onAssigned: () => void; notify: Notify }) {
-  const [list, setList] = useState<BaselineSummary[]>([]);
-  const [name, setName] = useState(`${props.project.code} BL ${new Date().toISOString().slice(0, 10)}`);
-  const reload = () => api.baselines(props.project.id).then(setList);
-  useEffect(() => void reload(), []); // eslint-disable-line react-hooks/exhaustive-deps
+function PeriodDialog(props: { project: Project; onClose: () => void; onRun: (name: string) => void }) {
+  const [name, setName] = useState(`Period to ${fmtDate(props.project.dataDate)}`);
+  const n = (props.project.periods || []).length;
   return (
-    <Modal title="Baselines" width={700} onClose={props.onClose}>
-      <div className="inline" style={{ marginBottom: 10 }}>
-        <input className="in" style={{ flex: 1 }} value={name} onChange={(e) => setName(e.target.value)} />
-        <button className="btn primary" onClick={async () => { await props.before(); await api.createBaseline(props.project.id, name); reload(); props.notify('Baseline saved from current schedule'); }}>
-          Save current schedule as baseline
-        </button>
-      </div>
-      <table className="dt">
-        <thead>
-          <tr><th>Baseline</th><th>Data Date</th><th>Created</th><th className="num">Activities</th><th>Project Baseline</th><th /></tr>
-        </thead>
-        <tbody>
-          {list.map((b) => (
-            <tr key={b.id}>
-              <td>{b.name}</td>
-              <td>{fmtDate(b.dataDate)}</td>
-              <td>{new Date(b.createdAt).toLocaleString()}</td>
-              <td className="num">{b.activityCount}</td>
-              <td>
-                {props.project.baselineId === b.id ? (
-                  <b>✔ Assigned</b>
-                ) : (
-                  <button className="btn" onClick={async () => { await props.before(); await api.assignBaseline(props.project.id, b.id); props.onAssigned(); props.onClose(); }}>Assign</button>
-                )}
-              </td>
-              <td>
-                <button className="btn danger" onClick={async () => {
-                  if (!confirm(`Delete baseline ${b.name}?`)) return;
-                  await props.before();
-                  if (props.project.baselineId === b.id) await api.assignBaseline(props.project.id, null);
-                  await api.deleteBaseline(b.id);
-                  reload();
-                  props.onAssigned();
-                }}>Delete</button>
-              </td>
-            </tr>
-          ))}
-          {!list.length && <tr><td colSpan={6} className="muted">No baselines. Without an assigned baseline, the current project acts as its own baseline (as in P6).</td></tr>}
-        </tbody>
-      </table>
+    <Modal
+      title="Store Period Performance"
+      width={480}
+      onClose={props.onClose}
+      footer={
+        <>
+          <button className="btn" onClick={props.onClose}>Cancel</button>
+          <button className="btn primary" onClick={() => props.onRun(name)}>Store</button>
+        </>
+      }
+    >
+      <p>Saves the cumulative actual cost, actual units and earned value of every activity at the current data date ({fmtDate(props.project.dataDate)}). Reports → Period Performance shows the values for each period.</p>
+      <label className="form" style={{ gridTemplateColumns: '1fr' }}>
+        <span className="muted">Period name</span>
+        <input className="in" value={name} onChange={(e) => setName(e.target.value)} />
+      </label>
+      <p className="muted">{n} period{n === 1 ? '' : 's'} stored so far. Storing again at the same data date replaces that period.</p>
     </Modal>
   );
 }
+
+function LevelDialog(props: {
+  result: null | { delayed: { id: string; code: string; days: number }[]; overAllocated: { resource: string; day: string; demand: number; limit: number }[] };
+  onClose: () => void;
+  onRun: (withinFloat: boolean) => void;
+}) {
+  const [withinFloat, setWithinFloat] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const r = props.result;
+  return (
+    <Modal
+      title="Level Resources"
+      width={640}
+      onClose={props.onClose}
+      footer={
+        <>
+          <button className="btn" onClick={props.onClose}>Close</button>
+          <button className="btn primary" disabled={busy} onClick={async () => (setBusy(true), await props.onRun(withinFloat), setBusy(false))}>{busy ? 'Levelling…' : 'Level'}</button>
+        </>
+      }
+    >
+      <p>Delays not-started activities so no resource exceeds its <b>Max Units/Time</b> (Resources page). Priority: Leveling Priority (activity Status tab), then earlier start, then less float. Logic, lags and constraints are always respected. A normal F9 schedule removes the levelling unless “Level resources during scheduling” is ticked.</p>
+      <label className="chk"><input type="checkbox" checked={withinFloat} onChange={(e) => setWithinFloat(e.target.checked)} /> Level only within total float (never delay the project)</label>
+      {r && (
+        <div className="cols2" style={{ marginTop: 12 }}>
+          <div>
+            <b>Delayed activities ({r.delayed.length})</b>
+            <table className="dt"><thead><tr><th>Activity</th><th className="num">Delay (d)</th></tr></thead>
+              <tbody>{r.delayed.map((d) => <tr key={d.id}><td>{d.code}</td><td className="num">{d.days}</td></tr>)}</tbody>
+            </table>
+          </div>
+          <div>
+            <b>Still over-allocated ({r.overAllocated.length})</b>
+            <table className="dt"><thead><tr><th>Resource</th><th>Day</th><th className="num">Demand</th><th className="num">Limit</th></tr></thead>
+              <tbody>{r.overAllocated.slice(0, 60).map((o, i) => <tr key={i}><td>{o.resource}</td><td>{fmtDate(o.day)}</td><td className="num">{o.demand}</td><td className="num">{o.limit}</td></tr>)}</tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+export { money };

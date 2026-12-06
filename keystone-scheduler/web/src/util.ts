@@ -86,3 +86,51 @@ export function downloadText(name: string, text: string) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
+
+// ---------------- field formatting ----------------
+import type { FieldDef } from '@keystone/engine';
+import { toMin as _toMin } from '@keystone/engine';
+
+/** Format a field value for the grid (durations/float in days using the activity calendar). */
+export function fmtField(f: FieldDef, v: unknown, hpd: number, cur = ''): string {
+  if (v === null || v === undefined || v === '') return '';
+  if (v === '#ERR') return '#ERR';
+  switch (f.type) {
+    case 'duration':
+    case 'float':
+      return String(round((v as number) / hpd, 2));
+    case 'date':
+      return fmtDate(String(v));
+    case 'pct':
+      return `${round(v as number, f.decimals ?? 1)}%`;
+    case 'cost':
+      return money(v as number, cur);
+    case 'units':
+      return (v as number).toLocaleString(undefined, { maximumFractionDigits: 2 });
+    case 'ratio':
+      return ratio(v as number);
+    case 'bool':
+      return v ? '✔' : '';
+    case 'number':
+      if (typeof v === 'number') return round(v, f.decimals ?? 2).toLocaleString(undefined, { maximumFractionDigits: f.decimals ?? 2 });
+      return String(v);
+  }
+  if (typeof v === 'number') return round(v, f.decimals ?? 2).toLocaleString(undefined, { maximumFractionDigits: f.decimals ?? 2 });
+  return String(v);
+}
+
+/** Value for Excel export: numbers stay numbers, durations in days, dates as JS Date */
+export function excelValue(f: FieldDef, v: unknown, hpd: number): string | number | Date | null {
+  if (v === null || v === undefined || v === '') return null;
+  switch (f.type) {
+    case 'duration':
+    case 'float':
+      return round((v as number) / hpd, 2);
+    case 'date':
+      return new Date(_toMin(String(v)) * 60000);
+    case 'bool':
+      return v ? 'Yes' : 'No';
+  }
+  return typeof v === 'number' ? v : String(v);
+}
+export const isNumericType = (t: FieldDef['type']) => !['text', 'date', 'bool'].includes(t);
