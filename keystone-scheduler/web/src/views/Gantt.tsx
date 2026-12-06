@@ -1,10 +1,14 @@
-import { memo } from 'react';
-import { intervalsFor, percentComplete, toMin, type Activity, type BaselineActivity, type Calendar, type Layout, type Project } from '@keystone/engine';
+import { memo, useEffect, useRef, useState } from 'react';
+import { fromMin, intervalsFor, percentComplete, toMin, type Activity, type BaselineActivity, type Calendar, type Layout, type Project, type RelType } from '@keystone/engine';
 import type { Row } from './ActivitiesView';
 
 export const ROW = 24;
+export const HDR = 48;
 const DAY = 1440;
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const WD = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+export const MIN_PPD = 0.06;
+export const MAX_PPD = 80;
 
 export interface GanttProps {
   rows: Row[];
@@ -19,35 +23,203 @@ export interface GanttProps {
   selectedId: string | null;
   onSelect: (r: Row) => void;
   calendar?: Calendar;
+  /** zoom by dragging the timescale: anchorTime stays under the pointer at clientX */
+  onZoom: (ppd: number, anchorTime: number, clientX: number, done: boolean) => void;
+  /** bar dragging: key 'start' (move) or 'finish' (stretch), value YYYY-MM-DD */
+  onBarEdit: (activityId: string, key: 'start' | 'finish', date: string) => void;
+  onLink: (predId: string, succId: string, type: RelType) => void;
+  /** visible width of the Gantt pane: the timescale always fills it, so it can be dragged at any zoom */
+  minWidth?: number;
 }
 
+// ---------------------------------------------------------------- timescale
+type Unit = 'day' | 'week' | 'month' | 'quarter' | 'year';
+/** Which header rows to show for a zoom level (P6 switches units automatically as you zoom) */
+export function scaleFor(ppd: number): { major: Unit; minor: Unit; name: string } {
+  if (ppd >= 16) return { major: 'month', minor: 'day', name: 'Days' };
+  if (ppd >= 4.5) return { major: 'month', minor: 'week', name: 'Weeks' };
+  if (ppd >= 1.4) return { major: 'quarter', minor: 'month', name: 'Months' };
+  if (ppd >= 0.4) return { major: 'year', minor: 'quarter', name: 'Quarters' };
+  return { major: 'year', minor: 'year', name: 'Years' };
+}
+function unitStart(t: number, u: Unit): number {
+  const d = new Date(t * 60000);
+  const y = d.getUTCFullYear();
+  const m = d.getUTCMonth();
+  switch (u) {
+    case 'day':
+      return Math.floor(t / DAY) * DAY;
+    case 'week': {
+      const day = Math.floor(t / DAY) * DAY;
+      return day - ((new Date(day * 60000).getUTCDay() + 6) % 7) * DAY; // Monday
+    }
+    case 'month':
+      return Date.UTC(y, m, 1) / 60000;
+    case 'quarter':
+      return Date.UTC(y, m - (m % 3), 1) / 60000;
+    case 'year':
+      return Date.UTC(y, 0, 1) / 60000;
+  }
+}
+function unitNext(t: number, u: Unit): number {
+  const d = new Date(t * 60000);
+  const y = d.getUTCFullYear();
+  const m = d.getUTCMonth();
+  switch (u) {
+    case 'day':
+      return t + DAY;
+    case 'week':
+      return t + 7 * DAY;
+    case 'month':
+      return Date.UTC(y, m + 1, 1) / 60000;
+    case 'quarter':
+      return Date.UTC(y, m + 3, 1) / 60000;
+    case 'year':
+      return Date.UTC(y + 1, 0, 1) / 60000;
+  }
+}
+function unitLabel(t: number, u: Unit, w: number, major: boolean): string {
+  const d = new Date(t * 60000);
+  const y = d.getUTCFullYear();
+  const m = d.getUTCMonth();
+  switch (u) {
+    case 'day':
+      return w >= 26 ? `${WD[d.getUTCDay()]} ${d.getUTCDate()}` : String(d.getUTCDate());
+    case 'week':
+      return String(d.getUTCDate());
+    case 'month':
+      if (major) return w >= 70 ? `${MON[m]} ${y}` : `${MON[m]} ${String(y).slice(2)}`;
+      return w >= 26 ? MON[m] : MON[m].slice(0, 1);
+    case 'quarter':
+      return major || w >= 50 ? `Q${Math.floor(m / 3) + 1} ${y}` : `Q${Math.floor(m / 3) + 1}`;
+    case 'year':
+      return w >= 34 ? String(y) : `'${String(y).slice(2)}`;
+  }
+}
+function ticks(from: number, to: number, u: Unit) {
+  const out: { t: number; e: number }[] = [];
+  let g = 0;
+  for (let t = unitStart(from, u); t < to && g++ < 20000; ) {
+    const e = unitNext(t, u);
+    out.push({ t, e });
+    t = e;
+  }
+  return out;
+}
+
+const dayStr = (t: number) => fromMin(t).slice(0, 10);
+
 export const Gantt = memo(function Gantt(p: GanttProps) {
-  const { rows, from, to, ppd, bars } = p;
+  const { rows, from, ppd, bars } = p;
   const x = (s: string | null | undefined) => (s ? ((toMin(s) - from) / DAY) * ppd : 0);
-  const width = Math.max(200, ((to - from) / DAY) * ppd);
+  const tAt = (px: number) => from + (px / ppd) * DAY;
+  const width = Math.max(200, ((p.to - from) / DAY) * ppd, p.minWidth || 0);
+  const to = from + (width / ppd) * DAY;
   const height = rows.length * ROW;
   const dd = x(p.project.dataDate);
+  const svgRef = useRef<SVGSVGElement>(null);
+  const hdrRef = useRef<SVGSVGElement>(null);
 
   // ---- timescale ----
-  const months: { x: number; w: number; label: string }[] = [];
-  const minor: { x: number; label: string }[] = [];
+  const sc = scaleFor(ppd);
+  const px = (t: number) => ((t - from) / DAY) * ppd;
+  const major = ticks(from, to, sc.major).map((k) => ({ x: px(k.t), w: px(k.e) - px(k.t), t: k.t }));
+  const minor = sc.minor === sc.major ? [] : ticks(from, to, sc.minor).map((k) => ({ x: px(k.t), w: px(k.e) - px(k.t), t: k.t }));
   const shade: number[] = [];
-  for (let t = Math.floor(from / DAY) * DAY; t < to; t += DAY) {
-    const d = new Date(t * 60000);
-    const px = ((t - from) / DAY) * ppd;
-    if (d.getUTCDate() === 1 || t === Math.floor(from / DAY) * DAY) {
-      if (months.length) months[months.length - 1].w = px - months[months.length - 1].x;
-      months.push({ x: px, w: 0, label: ppd < 1.2 ? `${MON[d.getUTCMonth()].slice(0, 1)}${d.getUTCMonth() === 0 ? String(d.getUTCFullYear()).slice(2) : ''}` : `${MON[d.getUTCMonth()]} ${d.getUTCFullYear()}` });
-    }
-    if (ppd >= 14) minor.push({ x: px, label: String(d.getUTCDate()) });
-    else if (ppd >= 3 && d.getUTCDay() === 1) minor.push({ x: px, label: String(d.getUTCDate()) });
-    if (p.calendar && ppd >= 3 && intervalsFor(p.calendar, t).length === 0) shade.push(px);
-  }
-  if (months.length) months[months.length - 1].w = width - months[months.length - 1].x;
+  if (p.calendar && ppd >= 3) for (let t = Math.floor(from / DAY) * DAY; t < to; t += DAY) if (intervalsFor(p.calendar, t).length === 0) shade.push(px(t));
 
+  // ---- zoom by dragging the timescale header (P6) ----
+  const startZoom = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const r = hdrRef.current!.getBoundingClientRect();
+    const anchor = tAt(e.clientX - r.left);
+    const x0 = e.clientX;
+    const p0 = ppd;
+    let last = p0;
+    document.body.classList.add('zooming');
+    const move = (ev: MouseEvent) => {
+      last = Math.max(MIN_PPD, Math.min(MAX_PPD, p0 * Math.exp((ev.clientX - x0) / 160)));
+      p.onZoom(last, anchor, ev.clientX, false);
+    };
+    const up = (ev: MouseEvent) => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', up);
+      document.body.classList.remove('zooming');
+      p.onZoom(last, anchor, ev.clientX, true);
+    };
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
+  };
+
+  // ---- bar dragging: move / stretch / link ----
+  type Drag = { mode: 'move' | 'resize' | 'link'; a: Activity; row: number; x0: number; x: number; y: number; side: 'start' | 'finish'; bx: number; bw: number };
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const dragRef = useRef<Drag | null>(null);
+  dragRef.current = drag;
   const rowIndex = new Map<string, number>();
   rows.forEach((r, i) => r.kind === 'act' && rowIndex.set(r.act.id, i));
+  const span = (a: Activity) => {
+    const s = a.type === 'FinishMilestone' ? a.finish : a.status === 'InProgress' ? a.actualStart : a.start;
+    const f = a.type === 'StartMilestone' ? a.start : a.finish;
+    return { s: x(s), f: x(f) };
+  };
+  useEffect(() => {
+    if (!drag) return;
+    const pos = (ev: MouseEvent) => {
+      const r = svgRef.current!.getBoundingClientRect();
+      return { x: ev.clientX - r.left, y: ev.clientY - r.top };
+    };
+    const move = (ev: MouseEvent) => {
+      const d = dragRef.current;
+      if (d) setDrag({ ...d, ...pos(ev) });
+    };
+    const up = (ev: MouseEvent) => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', up);
+      const d = dragRef.current;
+      setDrag(null);
+      if (!d) return;
+      const { x: mx, y: my } = pos(ev);
+      const dx = mx - d.x0;
+      if (d.mode !== 'link' && Math.abs(dx) < 3) return; // just a click
+      if (d.mode === 'move') {
+        const t = tAt(d.bx + dx);
+        p.onBarEdit(d.a.id, 'start', dayStr(Math.round(t / DAY) * DAY));
+      } else if (d.mode === 'resize') {
+        const end = tAt(d.bx + d.bw + dx);
+        const lastDay = Math.max(Math.round(end / DAY) * DAY - DAY, Math.floor(tAt(d.bx) / DAY) * DAY);
+        p.onBarEdit(d.a.id, 'finish', dayStr(lastDay));
+      } else {
+        const ri = Math.floor(my / ROW);
+        const r = rows[ri];
+        if (!r || r.kind !== 'act' || r.act.id === d.a.id || r.act.type === 'WBSSummary') return;
+        const sp = span(r.act);
+        const tSide = mx < (sp.s + sp.f) / 2 ? 'start' : 'finish';
+        const type = `${d.side === 'finish' ? 'F' : 'S'}${tSide === 'start' ? 'S' : 'F'}` as RelType;
+        p.onLink(d.a.id, r.act.id, type);
+      }
+    };
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
+    return () => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', up);
+    };
+  }, [drag !== null]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const beginDrag = (e: React.MouseEvent, mode: Drag['mode'], a: Activity, row: number, side: Drag['side'] = 'finish') => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    p.onSelect(rows[row]);
+    const r = svgRef.current!.getBoundingClientRect();
+    const sp = span(a);
+    const mx = e.clientX - r.left;
+    setDrag({ mode, a, row, x0: mx, x: mx, y: e.clientY - r.top, side, bx: sp.s, bw: sp.f - sp.s });
+  };
+
+  // ---- bars ----
   const blBar = (key: string, b: BaselineActivity | undefined, a: Activity, y: number, color: string, dy: number) => {
     if (!b?.start || !b.finish) return null;
     if (a.type === 'StartMilestone' || a.type === 'FinishMilestone')
@@ -55,7 +227,6 @@ export const Gantt = memo(function Gantt(p: GanttProps) {
     const bx = x(b.start);
     return <rect key={key} x={bx} y={y + dy} width={Math.max(2, x(b.finish) - bx)} height={3} fill={color} />;
   };
-
   const bar = (a: Activity, i: number) => {
     const y = i * ROW;
     const out: (JSX.Element | null)[] = [];
@@ -84,7 +255,6 @@ export const Gantt = memo(function Gantt(p: GanttProps) {
       return out;
     }
     if (a.unleveledStart && a.unleveledFinish && a.levelStart) {
-      // ghost of the unlevelled position
       const ux = x(a.unleveledStart);
       out.push(<rect key="ul" x={ux} y={y + 5} width={Math.max(2, x(a.unleveledFinish) - ux)} height={10} fill="none" stroke="#9aa3b5" strokeDasharray="2 2" rx={1} />);
     }
@@ -114,6 +284,69 @@ export const Gantt = memo(function Gantt(p: GanttProps) {
     return out;
   };
 
+  // ---- interaction layer (hit areas on bars) ----
+  const hits: JSX.Element[] = [];
+  rows.forEach((r, i) => {
+    if (r.kind !== 'act') return;
+    const a = r.act;
+    if (a.type === 'WBSSummary' || !a.start || !a.finish) return;
+    const y = i * ROW;
+    const sp = span(a);
+    const isMs = a.type === 'StartMilestone' || a.type === 'FinishMilestone';
+    const movable = a.status === 'NotStarted' && a.type !== 'LevelOfEffort';
+    const stretch = a.status !== 'Completed' && !isMs && a.type !== 'LevelOfEffort';
+    const bx = isMs ? sp.f - 6 : sp.s;
+    const bw = isMs ? 12 : Math.max(4, sp.f - sp.s);
+    hits.push(
+      <rect
+        key={'m' + a.id}
+        x={bx}
+        y={y + 3}
+        width={bw}
+        height={14}
+        fill="transparent"
+        style={{ cursor: movable ? 'move' : 'pointer' }}
+        onMouseDown={(e) => (movable ? beginDrag(e, 'move', a, i) : (e.stopPropagation(), p.onSelect(r)))}
+      >
+        <title>{`${a.code} ${a.name}\n${movable ? 'Drag to move (sets Start On or After)' : ''}${stretch ? '\nDrag the right end to change duration' : ''}`}</title>
+      </rect>,
+    );
+    if (stretch) hits.push(<rect key={'s' + a.id} x={sp.f - 4} y={y + 3} width={8} height={14} fill="transparent" style={{ cursor: 'ew-resize' }} onMouseDown={(e) => beginDrag(e, 'resize', a, i)} />);
+    if (a.id === p.selectedId && !drag) {
+      for (const side of ['start', 'finish'] as const) {
+        const hx = side === 'start' ? sp.s - 7 : sp.f + 7;
+        hits.push(
+          <circle key={side + a.id} cx={hx} cy={y + 10} r={4.5} className="link-handle" onMouseDown={(e) => beginDrag(e, 'link', a, i, side)}>
+            <title>{`Drag to another bar to link from the ${side} (drop near the target's start or finish)`}</title>
+          </circle>,
+        );
+      }
+    }
+  });
+
+  // ---- drag preview ----
+  let preview: JSX.Element | null = null;
+  if (drag) {
+    const dx = drag.x - drag.x0;
+    const y = drag.row * ROW;
+    if (drag.mode === 'move' || drag.mode === 'resize') {
+      const gx = drag.mode === 'move' ? drag.bx + dx : drag.bx;
+      const gw = drag.mode === 'move' ? drag.bw : Math.max(2, drag.bw + dx);
+      const t = drag.mode === 'move' ? Math.round(tAt(gx) / DAY) * DAY : Math.round(tAt(gx + gw) / DAY) * DAY - DAY;
+      preview = (
+        <g pointerEvents="none">
+          <rect x={gx} y={y + 3} width={gw} height={14} fill="rgba(47,111,177,.18)" stroke="var(--accent)" strokeDasharray="3 2" rx={2} />
+          <rect x={(drag.mode === 'move' ? gx : gx + gw) + 4} y={y - 16} width={78} height={16} rx={3} fill="#1d2433" />
+          <text x={(drag.mode === 'move' ? gx : gx + gw) + 9} y={y - 4} fill="#fff" style={{ fontSize: 10 }}>{(drag.mode === 'move' ? 'Start ' : 'Finish ') + dayStr(t).slice(5).split('-').reverse().join('/')}</text>
+        </g>
+      );
+    } else {
+      const sp = span(drag.a);
+      const sx = drag.side === 'start' ? sp.s - 7 : sp.f + 7;
+      preview = <line x1={sx} y1={y + 10} x2={drag.x} y2={drag.y} stroke="var(--accent)" strokeWidth={1.5} strokeDasharray="4 3" markerEnd="url(#arrd)" pointerEvents="none" />;
+    }
+  }
+
   const rels: JSX.Element[] = [];
   if (bars.relationships)
     for (const r of p.project.relationships) {
@@ -136,27 +369,37 @@ export const Gantt = memo(function Gantt(p: GanttProps) {
     }
 
   const spotX = bars.spotlight && p.spotlightUntil ? x(p.spotlightUntil) : null;
+  const gridLines = minor.length && minor[0].w >= 6 ? minor : major;
 
   return (
     <div className="gantt" style={{ width }}>
-      <div className="hdr">
-        <svg width={width} height={48}>
-          {months.map((m, i) => (
+      <div className="hdr" title="Drag left or right to zoom the timescale (Ctrl + mouse wheel also zooms)">
+        <svg ref={hdrRef} width={width} height={HDR} onMouseDown={startZoom} style={{ cursor: 'ew-resize', display: 'block' }}>
+          {major.map((m, i) => (
             <g key={i}>
-              <line x1={m.x} x2={m.x} y1={0} y2={48} stroke="#c8ced8" />
-              <text x={m.x + 4} y={17} style={{ fontWeight: 600 }}>{m.w > 24 ? m.label : ''}</text>
+              <line x1={m.x} x2={m.x} y1={0} y2={minor.length ? 24 : HDR} stroke="#c8ced8" />
+              {m.w > 14 && (
+                <text x={Math.max(m.x, 0) + 4} y={minor.length ? 17 : 30} style={{ fontWeight: 600 }}>
+                  {unitLabel(m.t, sc.major, m.w, true)}
+                </text>
+              )}
             </g>
           ))}
-          <line x1={0} x2={width} y1={24} y2={24} stroke="#c8ced8" />
+          {minor.length > 0 && <line x1={0} x2={width} y1={24} y2={24} stroke="#c8ced8" />}
           {minor.map((m, i) => (
             <g key={i}>
-              <line x1={m.x} x2={m.x} y1={24} y2={48} stroke="#dde1e8" />
-              <text x={m.x + 2} y={40} fill="#6b7486">{m.label}</text>
+              <line x1={m.x} x2={m.x} y1={24} y2={HDR} stroke="#dde1e8" />
+              {m.w >= 12 && (
+                <text x={m.x + (sc.minor === 'day' ? m.w / 2 : 3)} y={40} fill="#6b7486" textAnchor={sc.minor === 'day' ? 'middle' : 'start'}>
+                  {unitLabel(m.t, sc.minor, m.w, false)}
+                </text>
+              )}
             </g>
           ))}
+          <line x1={dd} x2={dd} y1={0} y2={HDR} stroke="#2f6fb1" strokeWidth={1.5} strokeDasharray="6 3" />
         </svg>
       </div>
-      <svg width={width} height={height} style={{ display: 'block' }}>
+      <svg ref={svgRef} width={width} height={height} style={{ display: 'block' }} className={drag ? 'dragging' : undefined}>
         <defs>
           {[['c', 'var(--crit)'], ['d', '#2a2f3a'], ['n', '#8b93a3']].map(([k, c]) => (
             <marker key={k} id={`arr${k}`} markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
@@ -173,7 +416,7 @@ export const Gantt = memo(function Gantt(p: GanttProps) {
             <rect key={'b' + i} x={0} y={i * ROW} width={width} height={ROW} fill="var(--sel)" />
           ) : null,
         )}
-        {months.map((m, i) => <line key={'g' + i} x1={m.x} x2={m.x} y1={0} y2={height} stroke="#e4e7ec" />)}
+        {gridLines.map((m, i) => <line key={'g' + i} x1={m.x} x2={m.x} y1={0} y2={height} stroke="#e8ebf0" />)}
         {rows.map((r, i) => (
           <rect key={'h' + i} x={0} y={i * ROW} width={width} height={ROW} fill="transparent" onClick={() => p.onSelect(r)} />
         ))}
@@ -191,7 +434,9 @@ export const Gantt = memo(function Gantt(p: GanttProps) {
             </g>
           );
         })}
-        <line x1={dd} x2={dd} y1={0} y2={height} stroke="#2f6fb1" strokeWidth={1.5} strokeDasharray="6 3" />
+        <line x1={dd} x2={dd} y1={0} y2={height} stroke="#2f6fb1" strokeWidth={1.5} strokeDasharray="6 3" pointerEvents="none" />
+        {hits}
+        {preview}
       </svg>
     </div>
   );

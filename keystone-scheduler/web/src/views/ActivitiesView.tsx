@@ -1,7 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   BUILTIN_FILTERS,
+  EditError,
+  applyEdit,
   applyFilters,
+  editAffectsDates,
+  editorInitial,
+  getEditor,
+  schedule,
+  type Editor,
+  type RelType,
   fieldValue,
   fromMin,
   makeFieldCtx,
@@ -24,7 +32,7 @@ import {
 } from '@keystone/engine';
 import { api, api2 } from '../api';
 import { Modal, type Notify } from '../App';
-import { Gantt, ROW } from './Gantt';
+import { Gantt, HDR, MAX_PPD, MIN_PPD, ROW, scaleFor } from './Gantt';
 import { Details } from './Details';
 import { BaselineDialog, CellInput, LogList, ProjectDialog, ScheduleDialog } from './dialogs';
 import { ColumnsDialog, DEFAULT_LAYOUT, FiltersDialog, GroupSortDialog, LayoutsDialog } from './layoutDialogs';
@@ -63,7 +71,16 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
   const [baselines, setBaselines] = useState<[Baseline | null, Baseline | null, Baseline | null]>([null, null, null]);
   const [sel, setSel] = useState<{ kind: 'group' | 'act'; id: string } | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
-  const [editing, setEditing] = useState<{ id: string; k: string } | null>(null);
+  const [editing, setEditing] = useState<{ id: string; k: string; init?: string } | null>(null);
+  /** cell cursor (P6 / spreadsheet style) */
+  const [cell, setCell] = useState<{ id: string; k: string } | null>(null);
+  const [liveTableW, setLiveTableW] = useState<number | null>(null);
+  const [ppdLive, setPpdLive] = useState<number | null>(null);
+  const leftRef = useRef<HTMLDivElement>(null);
+  const rightRef = useRef<HTMLDivElement>(null);
+  const zoomAnchor = useRef<{ time: number; clientX: number } | null>(null);
+  const wheelTimer = useRef<number>();
+  const [paneW, setPaneW] = useState(0);
   const [search, setSearch] = useState('');
   const [dialog, setDialog] = useState<DialogKind>(null);
   const [menu, setMenu] = useState<string | null>(null);
@@ -356,16 +373,37 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
     return null;
   };
 
-  // ---------- keyboard ----------
+  // ---------- keyboard: F9, Insert/Delete, cell cursor, F2 / typing to edit ----------
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement).tagName;
       if (e.key === 'F9') {
         e.preventDefault();
         setDialog('schedule');
-      } else if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || dialog) return;
-      else if (e.key === 'Insert') addActivity();
-      else if (e.key === 'Delete') del();
+        return;
+      }
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || dialog || editing) return;
+      if (e.key === 'Insert') return addActivity();
+      if (e.key === 'Delete') return del();
+      if (!cell || !project) return;
+      const nav: Record<string, 'up' | 'down' | 'left' | 'right'> = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
+      if (nav[e.key]) {
+        e.preventDefault();
+        moveCell(nav[e.key]);
+      } else if (e.key === 'Tab') {
+        e.preventDefault();
+        moveCell(e.shiftKey ? 'left' : 'right');
+      } else if (e.key === 'Enter' || e.key === 'F2') {
+        e.preventDefault();
+        startEdit(cell.id, cell.k);
+      } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const a = project.activities.find((x) => x.id === cell.id);
+        const ed = a ? getEditor(cell.k, project, calendars, a) : null;
+        if (ed && ['text', 'days', 'pct', 'number', 'relations'].includes(ed.kind)) {
+          e.preventDefault();
+          startEdit(cell.id, cell.k, e.key);
+        }
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -441,13 +479,161 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
     }
   };
 
+  // ---------- in-place editing (engine rules) + automatic rescheduling ----------
+  const reschedule = (p: Project, key: string): Project => {
+    if (p.scheduleOptions.autoSchedule === false || !editAffectsDates(key)) return p;
+    const r = schedule(p, calendars);
+    if (!r.ok) {
+      if (r.log.some((l) => l.category === 'Loops')) throw new EditError('That change would create circular logic (a loop), so it was not applied.');
+      return p;
+    }
+    return r.project;
+  };
+  const commitCell = (actId: string, key: string, value: string): boolean => {
+    const base = latest.current;
+    if (!base) return false;
+    try {
+      const next = reschedule(applyEdit(base, actId, key, value, calendars), key);
+      setProject(() => next);
+      return true;
+    } catch (e) {
+      notify((e as Error).message, true);
+      return false;
+    }
+  };
+  const addLink = (predId: string, succId: string, type: RelType) => {
+    const base = latest.current;
+    if (!base) return;
+    if (base.relationships.some((r) => r.predId === predId && r.succId === succId && r.type === type)) return notify('That relationship already exists.', true);
+    const code = (id: string) => base.activities.find((a) => a.id === id)?.code;
+    try {
+      const next = reschedule({ ...base, relationships: [...base.relationships, { id: uid(), predId, succId, type, lag: 0 }] }, 'preds');
+      setProject(() => next);
+      notify(`Linked ${code(predId)} → ${code(succId)} (${type}). Change the lag on the Relationships tab.`);
+    } catch (e) {
+      notify((e as Error).message, true);
+    }
+  };
+  const startEdit = (id: string, k: string, init?: string) => {
+    const a = latest.current?.activities.find((x) => x.id === id);
+    if (!a || !latest.current || !getEditor(k, latest.current, calendars, a)) return;
+    setCell({ id, k });
+    setEditing({ id, k, init });
+  };
+  const ensureVisible = (ri: number, ci: number) => {
+    const el = leftRef.current;
+    if (!el) return;
+    const top = ri * ROW;
+    if (top < el.scrollTop) el.scrollTop = top;
+    else if (top + ROW > el.scrollTop + el.clientHeight - HDR - 14) el.scrollTop = top + ROW - el.clientHeight + HDR + 14;
+    let left = 0;
+    for (let i = 0; i < ci; i++) left += cols[i].width;
+    const w = cols[ci]?.width ?? 0;
+    if (left < el.scrollLeft) el.scrollLeft = left;
+    else if (left + w > el.scrollLeft + el.clientWidth) el.scrollLeft = left + w - el.clientWidth;
+  };
+  const moveCell = (dir: 'up' | 'down' | 'left' | 'right') => {
+    if (!cell) return;
+    const ri = rows.findIndex((r) => r.kind === 'act' && r.act.id === cell.id);
+    let ci = cols.findIndex((c) => c.key === cell.k);
+    if (ri < 0 || ci < 0) return;
+    let nr = ri;
+    if (dir === 'left') ci = Math.max(0, ci - 1);
+    if (dir === 'right') ci = Math.min(cols.length - 1, ci + 1);
+    if (dir === 'up' || dir === 'down') {
+      for (let i = ri + (dir === 'down' ? 1 : -1); i >= 0 && i < rows.length; i += dir === 'down' ? 1 : -1)
+        if (rows[i].kind === 'act') {
+          nr = i;
+          break;
+        }
+    }
+    const r = rows[nr];
+    if (r.kind !== 'act') return;
+    setCell({ id: r.act.id, k: cols[ci].key });
+    setSel({ kind: 'act', id: r.act.id });
+    ensureVisible(nr, ci);
+  };
+  // keep table and Gantt scrolled to the same rows
+  const syncFromLeft = () => {
+    const l = leftRef.current;
+    const r = rightRef.current;
+    if (l && r && r.scrollTop !== l.scrollTop) r.scrollTop = l.scrollTop;
+  };
+  const syncFromRight = () => {
+    const l = leftRef.current;
+    const r = rightRef.current;
+    if (l && r && l.scrollTop !== r.scrollTop) l.scrollTop = r.scrollTop;
+  };
+  const startDivider = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const x0 = e.clientX;
+    const w0 = leftRef.current?.getBoundingClientRect().width ?? 600;
+    let w = w0;
+    document.body.classList.add('col-resizing');
+    const move = (ev: MouseEvent) => {
+      w = Math.max(120, Math.min(window.innerWidth - 160, w0 + ev.clientX - x0));
+      setLiveTableW(w);
+    };
+    const up = () => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', up);
+      document.body.classList.remove('col-resizing');
+      setLiveTableW(null);
+      setLayout({ tableWidth: Math.round(w) });
+    };
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
+  };
+  // after a zoom, keep the anchored date under the pointer
+  const effPpd = ppdLive ?? layout.pixelsPerDay;
+  useLayoutEffect(() => {
+    const a = zoomAnchor.current;
+    const el = rightRef.current;
+    if (!a || !el) return;
+    const r = el.getBoundingClientRect();
+    el.scrollLeft = Math.max(0, ((a.time - range.from) / 1440) * effPpd - (a.clientX - r.left));
+    if (ppdLive == null) zoomAnchor.current = null;
+  }, [effPpd, range.from]); // eslint-disable-line react-hooks/exhaustive-deps
+  // track the Gantt pane width so the timescale always fills it
+  useEffect(() => {
+    const el = rightRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setPaneW(el.clientWidth));
+    ro.observe(el);
+    setPaneW(el.clientWidth);
+    return () => ro.disconnect();
+  }, [project !== null]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Ctrl + mouse wheel over the Gantt zooms (passive:false so the browser page zoom is suppressed)
+  useEffect(() => {
+    const el = rightRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const r = el.getBoundingClientRect();
+      const cur = ppdRef.current;
+      const n = Math.max(MIN_PPD, Math.min(MAX_PPD, cur * Math.exp(-e.deltaY / 400)));
+      zoomAnchor.current = { time: range.from + ((el.scrollLeft + e.clientX - r.left) / cur) * 1440, clientX: e.clientX };
+      ppdRef.current = n;
+      setPpdLive(n);
+      window.clearTimeout(wheelTimer.current);
+      wheelTimer.current = window.setTimeout(() => {
+        wheelTimer.current = undefined;
+        setPpdLive(null);
+        setLayout({ pixelsPerDay: ppdRef.current });
+      }, 450);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  });
+  const ppdRef = useRef(effPpd);
+  if (!wheelTimer.current) ppdRef.current = effPpd;
+
   if (!project || !ctx) return <div className="page muted">Loading project…</div>;
   const widthOf = (c: { key: string; width: number }) => liveWidths[c.key] ?? c.width;
   const gridW = cols.reduce((s, c) => s + widthOf(c), 0);
   const cur = project.currency || '';
   const activeFilters = layout.filterIds.length;
-  const editable = (f: FieldDef) => f.editable || (f.key.startsWith('udf:') && f.editable !== false);
-
   const cellText = (a: Activity, f: FieldDef): React.ReactNode => {
     const v = fieldValue(f, a, ctx);
     if (f.key === 'code')
@@ -463,57 +649,26 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
     const neg = typeof v === 'number' && v < 0 && (f.type === 'float' || f.type === 'duration' || f.type === 'cost' || f.key.startsWith('udf:'));
     return neg ? <span className="neg">{t}</span> : t === '#ERR' ? <span className="neg" title={f.description}>#ERR</span> : t;
   };
-  const editInit = (a: Activity, f: FieldDef) => {
-    const v = fieldValue(f, a, ctx);
-    if (f.type === 'duration') return String(round((v as number) / ctx.hpd(a), 2));
-    if (f.type === 'pct') return String(round(v as number, 1));
-    if (f.type === 'date') return v ? String(v).slice(0, 10) : '';
-    return v == null ? '' : String(v);
+  const editorOf = (a: Activity, key: string): Editor | null => getEditor(key, project, calendars, a);
+  const ppd = ppdLive ?? layout.pixelsPerDay;
+  const tableW = Math.max(120, Math.min(liveTableW ?? layout.tableWidth ?? Math.min(gridW + 2, Math.round(window.innerWidth * 0.55)), window.innerWidth - 160));
+  const scale = scaleFor(ppd);
+  const PRESETS: [number, string][] = [[24, 'Days'], [7, 'Weeks'], [2.2, 'Months'], [0.7, 'Quarters'], [0.2, 'Years']];
+  const zoomBy = (k: number) => {
+    const el = rightRef.current;
+    const n = Math.max(MIN_PPD, Math.min(MAX_PPD, ppd * k));
+    if (el) {
+      const r = el.getBoundingClientRect();
+      const mid = r.left + el.clientWidth / 2;
+      zoomAnchor.current = { time: range.from + ((el.scrollLeft + el.clientWidth / 2) / ppd) * 1440, clientX: mid };
+    }
+    setLayout({ pixelsPerDay: n });
   };
-  const commitEdit = (a: Activity, f: FieldDef, raw: string) => {
-    setEditing(null);
-    const hpd = ctx.hpd(a);
-    const v = raw.trim();
-    if (f.key === 'code') return v && updateAct(a.id, { code: v });
-    if (f.key === 'name') return updateAct(a.id, { name: raw });
-    if (f.key === 'od') {
-      const h = Number(v) * hpd;
-      if (isNaN(h) || h < 0) return;
-      if (a.status === 'NotStarted')
-        setProject((p) => ({ ...p, activities: p.activities.map((x) => (x.id === a.id ? { ...x, originalDuration: h, remainingDuration: h } : x)), assignments: onDurationChanged(p, a.id, a.remainingDuration, h) }));
-      else updateAct(a.id, { originalDuration: h });
-      return;
-    }
-    if (f.key === 'rd') {
-      const h = Number(v) * hpd;
-      if (isNaN(h) || h < 0 || a.status === 'Completed') return;
-      setProject((p) => ({ ...p, activities: p.activities.map((x) => (x.id === a.id ? { ...x, remainingDuration: h } : x)), assignments: onDurationChanged(p, a.id, a.remainingDuration, h) }));
-      return;
-    }
-    if (f.key === 'pct') {
-      const n = Math.max(0, Math.min(100, Number(v.replace('%', ''))));
-      if (isNaN(n)) return;
-      if (a.percentCompleteType === 'Physical') {
-        if (a.steps?.length && project.scheduleOptions.percentFromSteps !== false) return notify('This activity has steps: % complete comes from the Steps tab.', true);
-        updateAct(a.id, { physicalPercent: n });
-      } else if (a.percentCompleteType === 'Duration') {
-        if (a.status === 'NotStarted' && n > 0) return notify('Mark the activity as Started (Status tab) before entering progress.', true);
-        updateAct(a.id, { remainingDuration: (a.originalDuration * (100 - n)) / 100 });
-      } else notify('Units % complete is driven by actual/remaining units on the Resources tab.', true);
-      return;
-    }
-    if (f.key.startsWith('udf:')) {
-      const id = f.key.slice(4);
-      const def = (project.udfs || []).find((u) => u.id === id);
-      if (!def || def.dataType === 'Formula') return;
-      let val: string | number | null = v;
-      if (def.dataType === 'Number' || def.dataType === 'Cost') val = v === '' ? null : Number(v);
-      if (def.dataType === 'Date') val = v ? `${v.slice(0, 10)}T08:00` : null;
-      if (typeof val === 'number' && isNaN(val)) return notify('Enter a number', true);
-      updateAct(a.id, { udf: { ...(a.udf || {}), [id]: val } });
-    }
+  const goToDate = (iso: string | null | undefined) => {
+    const el = rightRef.current;
+    if (!el || !iso) return;
+    el.scrollLeft = Math.max(0, ((toMin(iso) - range.from) / 1440) * ppd - 60);
   };
-
   const MenuBtn = (p2: { id: string; label: string; items: ([string, () => void, boolean?] | '-')[] }) => (
     <div className="menu" onClick={(e) => e.stopPropagation()}>
       <button className={'btn' + (menu === p2.id ? ' on' : '')} onClick={() => setMenu(menu === p2.id ? null : p2.id)}>{p2.label} ▾</button>
@@ -595,13 +750,15 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
         />
         <div className="sep" />
         <input className="in" placeholder="Find activity…" value={search} onChange={(e) => setSearch(e.target.value)} style={{ width: 140 }} />
-        <select className="in" value={layout.pixelsPerDay} onChange={(e) => setLayout({ pixelsPerDay: Number(e.target.value) })} title="Timescale">
-          <option value={24}>Days</option>
-          <option value={6}>Weeks</option>
-          <option value={2}>Months</option>
-          <option value={0.7}>Quarters</option>
-          <option value={0.25}>Years</option>
-        </select>
+        <div className="zoom" title="Timescale: drag the Gantt date header left/right to zoom, or Ctrl + mouse wheel">
+          <button className="btn" onClick={() => zoomBy(1 / 1.5)} title="Zoom out">−</button>
+          <select className="in" value={PRESETS.find(([v]) => Math.abs(v - ppd) < 1e-6)?.[0] ?? ''} onChange={(e) => e.target.value && zoomBy(Number(e.target.value) / ppd)}>
+            <option value="" disabled>{scale.name} (custom)</option>
+            {PRESETS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          </select>
+          <button className="btn" onClick={() => zoomBy(1.5)} title="Zoom in">+</button>
+          <button className="btn" onClick={() => goToDate(project.dataDate)} title="Scroll the Gantt to the data date">DD</button>
+        </div>
         <button className={'btn' + (bars.spotlight ? ' on' : '')} onClick={() => setBar('spotlight')} title="Highlight work due before the next period">Spotlight</button>
         <button className="btn" onClick={exportExcel} title="Export the activity table to Excel">Excel</button>
         <div className="grow" />
@@ -609,8 +766,8 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
           DD {fmtDate(project.dataDate)} · Finish {fmtDate(project.scheduledFinish)}{project.leveled ? ' · levelled' : ''} · {rows.filter((r) => r.kind === 'act').length}/{project.activities.length} shown {saving ? '· saving…' : ''}
         </span>
       </div>
-      <div className="sheet">
-        <div className="sheet-inner">
+      <div className="split">
+        <div className="pane-left" ref={leftRef} style={{ width: tableW }} onScroll={syncFromLeft}>
           <div className="grid" style={{ width: gridW }}>
             <div className="hdr">
               {cols.map((c) => {
@@ -681,26 +838,51 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
               const isSel = sel?.kind === 'act' && sel.id === a.id;
               return (
                 <div key={a.id} className={'r' + (isSel ? ' sel' : '') + (a.critical ? ' crit' : '') + (spot?.has(a.id) ? ' spot' : '')} onClick={() => setSel({ kind: 'act', id: a.id })}>
-                  {cols.map((c) => (
-                    <div
-                      key={c.key}
-                      className={c.f.type !== 'text' && c.f.type !== 'date' && c.f.type !== 'bool' ? 'num' : ''}
-                      style={{ width: widthOf(c), paddingLeft: c.key === 'code' ? 6 + r.depth * 12 : undefined }}
-                      title={c.key === 'name' ? a.name : undefined}
-                      onDoubleClick={() => editable(c.f) && setEditing({ id: a.id, k: c.key })}
-                    >
-                      {editing?.id === a.id && editing.k === c.key ? (
-                        <CellInput init={editInit(a, c.f)} onDone={(v) => commitEdit(a, c.f, v)} onCancel={() => setEditing(null)} />
-                      ) : (
-                        cellText(a, c.f)
-                      )}
-                    </div>
-                  ))}
+                  {cols.map((c) => {
+                    const ed = editorOf(a, c.key);
+                    const isCur = cell?.id === a.id && cell.k === c.key;
+                    const isEd = !!ed && editing?.id === a.id && editing.k === c.key;
+                    return (
+                      <div
+                        key={c.key}
+                        className={(c.f.type !== 'text' && c.f.type !== 'date' && c.f.type !== 'bool' ? 'num' : '') + (ed ? '' : ' ro') + (isCur ? ' cur' : '') + (isEd ? ' editing' : '')}
+                        style={{ width: widthOf(c), paddingLeft: c.key === 'code' ? 6 + r.depth * 12 : undefined }}
+                        title={isEd ? undefined : c.key === 'name' ? a.name : ed ? undefined : 'Calculated – read only'}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSel({ kind: 'act', id: a.id });
+                          if (isCur && ed && !isEd) startEdit(a.id, c.key);
+                          else if (!isEd) setCell({ id: a.id, k: c.key });
+                        }}
+                        onDoubleClick={() => ed && !isEd && startEdit(a.id, c.key)}
+                      >
+                        {isEd ? (
+                          <CellEditor
+                            editor={ed}
+                            init={editing!.init ?? editorInitial(c.key, a, project, calendars)}
+                            typed={editing!.init !== undefined}
+                            onCommit={(v, move) => {
+                              setEditing(null);
+                              if (v !== editorInitial(c.key, a, project, calendars) || editing!.init !== undefined) commitCell(a.id, c.key, v);
+                              if (move !== 'none') moveCell(move);
+                            }}
+                            onCancel={() => setEditing(null)}
+                          />
+                        ) : (
+                          cellText(a, c.f)
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               );
             })}
             {!rows.length && <div className="muted" style={{ padding: 16 }}>{project.activities.length ? 'No activities match the current filters.' : 'No activities. Use “+ WBS” and “+ Activity” (Insert key) to build the schedule.'}</div>}
           </div>
+          <div style={{ height: ROW * 2 }} />
+        </div>
+        <div className="divider" onMouseDown={startDivider} onDoubleClick={() => setLayout({ tableWidth: gridW + 2 })} title="Drag to resize the activity table and Gantt chart (double-click: fit the table)" />
+        <div className="pane-right" ref={rightRef} onScroll={syncFromRight}>
           <Gantt
             rows={rows}
             project={project}
@@ -708,15 +890,28 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
             baseline2={ctx.bl2}
             from={range.from}
             to={range.to}
-            ppd={layout.pixelsPerDay}
+            ppd={ppd}
             bars={bars}
             spotlightUntil={spotUntil}
             selectedId={sel?.kind === 'act' ? sel.id : null}
-            onSelect={(r) => setSel(r.kind === 'act' ? { kind: 'act', id: r.act.id } : { kind: 'group', id: r.id })}
+            onSelect={(r) => {
+              setSel(r.kind === 'act' ? { kind: 'act', id: r.act.id } : { kind: 'group', id: r.id });
+              if (r.kind === 'act') setCell((c) => ({ id: r.act.id, k: c?.k ?? 'code' }));
+            }}
             calendar={ctx.defCal}
+            onZoom={(n, time, clientX, done) => {
+              zoomAnchor.current = { time, clientX };
+              if (done) {
+                setPpdLive(null);
+                setLayout({ pixelsPerDay: n });
+              } else setPpdLive(n);
+            }}
+            onBarEdit={(id, key, date) => commitCell(id, key, date)}
+            onLink={addLink}
+            minWidth={paneW}
           />
+          <div style={{ height: ROW * 2 }} />
         </div>
-        <div style={{ height: ROW }} />
       </div>
       {selectedAct && (
         <Details
@@ -948,3 +1143,70 @@ function LevelDialog(props: {
 }
 
 export { money };
+
+// ---------------------------------------------------------------- in-cell editor
+function CellEditor(props: { editor: Editor; init: string; typed: boolean; onCommit: (v: string, move: 'down' | 'right' | 'left' | 'none') => void; onCancel: () => void }) {
+  const { editor } = props;
+  const [v, setV] = useState(editor.kind === 'date' ? props.init.slice(0, 10) : props.init);
+  const done = useRef(false);
+  const commit = (move: 'down' | 'right' | 'left' | 'none', value = v) => {
+    if (done.current) return;
+    done.current = true;
+    props.onCommit(value, move);
+  };
+  const cancel = () => {
+    if (done.current) return;
+    done.current = true;
+    props.onCancel();
+  };
+  const onKey = (e: React.KeyboardEvent) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      commit('down');
+    } else if (e.key === 'Tab') {
+      e.preventDefault();
+      commit(e.shiftKey ? 'left' : 'right');
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      cancel();
+    }
+  };
+  const stop = (e: React.SyntheticEvent) => e.stopPropagation();
+  if (editor.kind === 'select')
+    return (
+      <select
+        className="cell"
+        autoFocus
+        value={v}
+        onChange={(e) => (setV(e.target.value), commit('none', e.target.value))}
+        onBlur={cancel}
+        onKeyDown={onKey}
+        onClick={stop}
+        onDoubleClick={stop}
+      >
+        {!editor.options?.some((o) => o.value === v) && <option value={v}>{v}</option>}
+        {editor.options?.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+      </select>
+    );
+  return (
+    <input
+      className={'cell' + (editor.kind === 'relations' ? ' wide' : '')}
+      type={editor.kind === 'date' ? 'date' : 'text'}
+      autoFocus
+      value={v}
+      placeholder={editor.kind === 'relations' ? 'A1000, A1010:SS+2d, A1020:FF-1d' : undefined}
+      onChange={(e) => setV(e.target.value)}
+      onFocus={(e) => {
+        if (props.typed && editor.kind !== 'date') {
+          const el = e.target;
+          requestAnimationFrame(() => el.setSelectionRange(el.value.length, el.value.length));
+        } else if (editor.kind !== 'date') e.target.select();
+      }}
+      onBlur={() => commit('none')}
+      onKeyDown={onKey}
+      onClick={stop}
+      onDoubleClick={stop}
+    />
+  );
+}

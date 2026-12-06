@@ -116,6 +116,8 @@ export interface Layout {
   filterMatch: 'all' | 'any';
   pixelsPerDay: number;
   bars: { relationships: boolean; float: boolean; baseline: boolean; progress: boolean; labels: boolean; spotlight: boolean };
+  /** width of the activity table pane in pixels (the divider between table and Gantt) */
+  tableWidth?: number;
   baselineCompareId?: string | null;
 }
 
@@ -255,6 +257,8 @@ export interface ScheduleOptions {
   floatPathCount?: number;
   /** P6 "Use Expected Finish Dates" is not modelled; "Activity % complete based on steps" is */
   percentFromSteps?: boolean;
+  /** P6 "Schedule automatically when a change affects dates" */
+  autoSchedule?: boolean;
   /** P6 "Level resources during scheduling" */
   levelResources?: boolean;
   /** Levelling: only delay activities within their total float */
@@ -274,6 +278,7 @@ export const DEFAULT_SCHEDULE_OPTIONS: ScheduleOptions = {
   floatPathEndActivityId: null,
   floatPathCount: 10,
   percentFromSteps: true,
+  autoSchedule: true,
   levelResources: false,
   levelWithinFloat: false,
 };

@@ -12,3 +12,4 @@ export * from './progress';
 export * from './level';
 export * from './paths';
 export * from './compare';
+export * from './edit';

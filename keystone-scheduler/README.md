@@ -90,6 +90,17 @@ TCPI, VAC, BEI. With no baseline assigned, the current project acts as its own b
 - Gantt options: relationship lines, baseline and 2nd-baseline bars, float bars, % complete bars, labels, progress spotlight, levelling ghost bars; timescale days to years.
 - **Export to Excel** (.xlsx, typed numbers and dates, current layout) and **Print** (A3 landscape).
 
+**Editing in the view (release 3)**
+- Click a cell to put the cell cursor on it; click again, double-click, press F2/Enter or just start typing to edit. Enter moves down, Tab moves right, arrows move, Esc cancels. Grey cells are calculated (read-only).
+- Editors match the column: numbers and durations (days), % complete, dates (date picker or 15-Jan-27), drop-down lists (type, status, calendar, constraint, duration type, WBS, activity codes, indicator UDFs) and Predecessors / Successors typed as `A1000, A1010:SS+2d, A1020:FF-1d`.
+- P6 rules: a Start typed on a not-started activity sets a Start On or After constraint; a Finish changes the duration; on started / completed activities they set the actual dates; Activity Status sets or clears actuals at the data date; duplicate Activity IDs and logic loops are refused.
+- "Schedule automatically when a change affects dates" (F9 dialog, on by default) reschedules immediately in the app after each edit.
+- In the Gantt chart: drag a not-started bar to move it (Start On or After), drag a bar's right end to change its duration, and drag from the round handle at either end of the selected bar to another bar to draw a relationship (dropping near the target's start or finish picks FS, SS, FF or SF).
+
+**Timescale and panes**
+- Drag the Gantt date header left to squeeze or right to expand; the scale switches between days, weeks, months, quarters and years as you go (Ctrl + mouse wheel also zooms, − / + buttons and presets in the toolbar, "DD" scrolls to the data date).
+- Drag the divider between the table and the chart to share the width (double-click it to fit the table). Both are kept with the layout.
+
 **Project data**
 - Activity codes (hierarchical values, colours), user defined fields (text, number, cost, date, indicator, formula), activity steps with weights driving physical %, expenses with cost accounts, duration types (Fixed Duration & Units, Fixed Duration & Units/Time, Fixed Units, Fixed Units/Time), levelling priority.
 - XER import/export now includes ACTVTYPE/ACTVCODE/TASKACTV, UDFTYPE/UDFVALUE, TASKPROC (steps), PROJCOST (expenses) and ACCOUNT.

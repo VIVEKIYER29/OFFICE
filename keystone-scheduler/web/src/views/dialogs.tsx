@@ -123,6 +123,9 @@ export function ScheduleDialog(props: { project: Project; onClose: () => void; o
           <label className="chk" style={{ display: 'flex', gap: 6, marginTop: 6 }}>
             <input type="checkbox" checked={o.percentFromSteps !== false} onChange={(e) => setO({ ...o, percentFromSteps: e.target.checked })} /> Physical % complete based on activity steps
           </label>
+          <label className="chk" style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+            <input type="checkbox" checked={o.autoSchedule !== false} onChange={(e) => setO({ ...o, autoSchedule: e.target.checked })} /> Schedule automatically when a change affects dates
+          </label>
         </div>
       </div>
       <div className="cols2">
