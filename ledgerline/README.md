@@ -9,8 +9,8 @@ It covers the whole job, from tender to final account:
 | Estimate | **BOQ & pricing** | Sections and items, measurement codes (CESMM4 etc.), measured / provisional / PC sum / daywork items, filter, renumber, duplicate, reorder. |
 | | **Item worksheet** | Rate build-up from resources: usage per unit *or* output per hour × gang size, waste %, cost split by type, manual rate override, copy build-up from another item. |
 | | **Dimension sheets** | Times × L × W × D rows with deductions; can drive the BOQ quantity. |
-| | **Take-off** | Open PDF drawings or images, calibrate per sheet, measure length / area / count, send to an item's dimension sheet. |
-| | **Resources** | Labour, plant, material, subcontract, other; foreign-currency rates; composite resources (gangs, crews, mixes) built from other resources; total quantity and cost per resource; bulk % rate adjustment. |
+| | **Take-off** | **CAD drawings (DXF)** from AutoCAD or any CAD program, measured in real drawing units with no calibration: pick a line or outline to take its length, perimeter or area, or trace with snapping to ends and corners; layer on/off; blocks, arcs, polyline bulges, circles, ellipses and splines. Also PDF sheets and images with per-sheet calibration. Length / area / count measures go to an item's dimension sheet. DWG files: save as DXF first (Save As → DXF, or DXFOUT). |
+| | **Resources** | Labour, plant, material, subcontract, other; foreign-currency rates; composite resources (gangs, crews, mixes) built from other resources; total quantity and cost per resource; bulk % rate adjustment; import and export to Excel / CSV (a *Gang components* sheet carries gang make-ups; matching codes are updated on import). |
 | | **Quotations** | Enquiries with several suppliers, discounts, currencies, gaps plugged at the highest price, ranking, and accepted prices written to resources. |
 | | **Preliminaries** | Fixed, time-related and value-related items, priced directly or from resources. |
 | | **Adjudication** | Mark-ups by resource type plus overheads, risk and profit; preliminaries as a separate bill or spread into rates; rate rounding; solve profit for a target tender sum; items-by-value review with margin per item. |
@@ -67,4 +67,4 @@ src/ui/       shared inputs, tables and charts
 src/store.ts  state, undo / redo and browser storage
 ```
 
-Built with React, TypeScript and Vite; ExcelJS for spreadsheets and PDF.js for drawings.
+Built with React, TypeScript and Vite; ExcelJS for spreadsheets, PDF.js for PDF drawings and dxf-parser for CAD drawings.

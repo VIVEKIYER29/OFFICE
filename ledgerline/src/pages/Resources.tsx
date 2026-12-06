@@ -2,6 +2,7 @@ import { useState } from "react";
 import { num } from "../engine/calc";
 import { newResource } from "../engine/factory";
 import { RES_TYPES, type ResType } from "../engine/types";
+import { exportResources, importResources } from "../io/resourceActions";
 import { Cell, DeleteButton, Field, fmt, fq, Head, Sel, useModel, useNotify, useUpdate } from "../ui/kit";
 
 export default function Resources() {
@@ -23,11 +24,15 @@ export default function Resources() {
   return (
     <>
       <Head eyebrow="Resource library" title="Labour, plant, materials & subcontract">
+        <label className="btn" htmlFor="res-import" title="Excel or CSV: Code, Description, Type, Unit, Rate, Currency">Import…</label>
+        <input id="res-import" type="file" accept=".xlsx,.csv,.txt" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) importResources(f, p, update, notify); e.target.value = ""; }} />
+        <button onClick={() => exportResources(p, "xlsx")} disabled={!p.resources.length}>Export .xlsx</button>
+        <button onClick={() => exportResources(p, "csv")} disabled={!p.resources.length}>Export .csv</button>
         <Sel label="Filter by type" value={filter} options={[["", "All types"], ...RES_TYPES.map((t) => [t, t] as [ResType, string])]} onChange={setFilter} />
         <button onClick={() => update((x) => { x.resources.push(newResource({ code: "G" + String(x.resources.length + 1).padStart(2, "0"), desc: "New gang", type: "Labour", unit: "hr", components: [] })); })}>+ Composite (gang)</button>
         <button className="pri" onClick={() => update((x) => { x.resources.push(newResource({ code: "R" + String(x.resources.length + 1).padStart(2, "0"), type: filter || "Material" })); })}>+ Resource</button>
       </Head>
-      <p className="note" style={{ marginBottom: 12 }}>Change a rate and every item that uses it re-prices. Foreign-currency rates convert at the exchange rates on Projects & settings. Composite resources (gangs, crews, mixes) take their rate from their components.</p>
+      <p className="note" style={{ marginBottom: 12 }}>Change a rate and every item that uses it re-prices. Foreign-currency rates convert at the exchange rates on Projects & settings. Composite resources (gangs, crews, mixes) take their rate from their components. Import updates resources with a matching code and adds the rest; the Excel export includes a Gang components sheet that imports back.</p>
       <div className="scroll tall">
         <table>
           <thead><tr><th>Code</th><th>Description</th><th>Type</th><th>Unit</th><th className="num">Rate</th><th>Cur.</th><th className="num">Rate ({p.settings.currency})</th><th className="num">Total qty</th><th className="num">Total cost</th><th className="num">Used</th><th></th></tr></thead>

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { normalize, uid } from "../engine/factory";
-import { boqFromGrid, costsFromGrid, readGrid, resourcesFromGrid, workbook } from "../io/excel";
+import { boqFromGrid, costsFromGrid, readGrid, workbook } from "../io/excel";
+import { exportResources, importResources } from "../io/resourceActions";
 import { REPORTS } from "../io/reports";
 import { useStore } from "../store";
 import { downloadBlob, Head, safeName, useModel, useNotify, useUpdate } from "../ui/kit";
@@ -29,19 +30,7 @@ export default function ImportExport() {
     notify(`Imported ${r.rows.filter((i) => i.kind === "item").length} items and ${r.rows.filter((i) => i.kind === "heading").length} sections`);
     location.hash = "boq";
   });
-  const onRes = (f: File) => run("res", async () => {
-    const r = resourcesFromGrid(await readGrid(f));
-    if (r.error) return notify(r.error);
-    let added = 0, updated = 0;
-    update((x) => {
-      for (const n of r.rows) {
-        const ex = n.code ? x.resources.find((q) => q.code === n.code) : undefined;
-        if (ex) { ex.rate = n.rate; ex.desc = n.desc; ex.unit = n.unit; ex.type = n.type; if (n.currency) ex.currency = n.currency; updated++; }
-        else { x.resources.push(n); added++; }
-      }
-    });
-    notify(`Resources: ${added} added, ${updated} updated by code`);
-  });
+  const onRes = (f: File) => run("res", () => importResources(f, p, update, notify));
   const onCosts = (f: File) => run("cost", async () => {
     const r = costsFromGrid(await readGrid(f), p);
     if (r.error) return notify(r.error);
@@ -75,9 +64,13 @@ export default function ImportExport() {
           <label className="row"><input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} /> Replace the current BOQ instead of adding to it</label>
         </div>
         <div className="card">
-          <h3>Import a resource rate list</h3>
-          <p className="muted">Columns: Code, Description, Type (Labour / Plant / Material / Subcontract / Other), Unit, Rate, Currency. Matching codes update the existing rate.</p>
+          <h3>Resource rate list</h3>
+          <p className="muted">Columns: Code, Description, Type (Labour / Plant / Material / Subcontract / Other), Unit, Rate, Currency, Notes. Matching codes are updated, new codes added. An Excel file can carry a "Gang components" sheet (Gang code, Component code, Qty).</p>
           {file("imp-res", ".xlsx,.csv,.txt", onRes)}
+          <div className="row">
+            <button onClick={() => exportResources(p, "xlsx")} disabled={!p.resources.length}>Export resources .xlsx</button>
+            <button onClick={() => exportResources(p, "csv")} disabled={!p.resources.length}>Export .csv</button>
+          </div>
         </div>
         <div className="card">
           <h3>Import actual costs</h3>

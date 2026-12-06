@@ -216,6 +216,9 @@ export interface Drawing {
   name: string;
   pages: number;
   scales: Record<number, number>; // page -> metres per pixel
+  kind?: "pdf" | "image" | "dxf";
+  units?: number; // DXF $INSUNITS code used for measuring (4 = mm, 6 = m …)
+  hidden?: string[]; // DXF layers switched off
 }
 
 export interface Revision {

@@ -12,6 +12,7 @@
     "build:single": "tsc --noEmit && vite build --mode single && node -e \"require('fs').renameSync('dist-single/index.html','dist-single/Ledgerline.html')\""
   },
   "dependencies": {
+    "dxf-parser": "^1.1.2",
     "exceljs": "4.4.0",
     "idb-keyval": "6.2.1",
     "pdfjs-dist": "3.11.174",

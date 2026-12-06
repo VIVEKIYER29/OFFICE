@@ -39,21 +39,27 @@ function cellValue(v: ExcelJS.CellValue): string | number {
 }
 
 /** Read the first worksheet of an .xlsx, or a .csv / .txt file, as a grid. */
-export async function readGrid(file: File): Promise<Grid> {
-  if (/\.(csv|txt|tsv)$/i.test(file.name)) return parseCsv(await file.text());
+/** Read every worksheet of an .xlsx (or a single .csv / .txt) as grids. */
+export async function readSheets(file: File): Promise<{ name: string; grid: Grid }[]> {
+  if (/\.(csv|txt|tsv)$/i.test(file.name)) return [{ name: file.name, grid: parseCsv(await file.text()) }];
   const X = await loadExcel();
   const wb = new X.Workbook();
   await wb.xlsx.load(await file.arrayBuffer());
-  const ws = wb.worksheets.find((w) => w.actualRowCount > 0) || wb.worksheets[0];
-  if (!ws) return [];
-  const out: Grid = [];
-  ws.eachRow({ includeEmpty: true }, (r, n) => {
-    const vals: (string | number)[] = [];
-    for (let c = 1; c <= ws.columnCount; c++) vals.push(cellValue(r.getCell(c).value));
-    out[n - 1] = vals;
+  return wb.worksheets.filter((ws) => ws.actualRowCount > 0).map((ws) => {
+    const out: Grid = [];
+    ws.eachRow({ includeEmpty: true }, (r, n) => {
+      const vals: (string | number)[] = [];
+      for (let c = 1; c <= ws.columnCount; c++) vals.push(cellValue(r.getCell(c).value));
+      out[n - 1] = vals;
+    });
+    for (let i = 0; i < out.length; i++) if (!out[i]) out[i] = [];
+    return { name: ws.name, grid: out };
   });
-  for (let i = 0; i < out.length; i++) if (!out[i]) out[i] = [];
-  return out;
+}
+
+/** Read the first worksheet with data. */
+export async function readGrid(file: File): Promise<Grid> {
+  return (await readSheets(file))[0]?.grid || [];
 }
 
 const s = (v: unknown) => String(v ?? "").trim();
@@ -86,16 +92,86 @@ export function boqFromGrid(g: Grid): { rows: BoqRow[]; error?: string } {
 
 const typeOf = (v: string): ResType => (RES_TYPES.find((t) => t.toLowerCase().startsWith(v.toLowerCase().slice(0, 3))) || "Material") as ResType;
 
-export function resourcesFromGrid(g: Grid): { rows: Resource[]; error?: string } {
+export function resourcesFromGrid(g: Grid): { rows: (Resource & { gang?: boolean })[]; error?: string } {
   const hi = findHeader(g, /desc/i);
   if (hi < 0) return { rows: [], error: "No header row with a Description column was found." };
   const h = g[hi].map((v) => s(v).toLowerCase());
-  const cc = col(h, /code/), cd = col(h, /desc/), ct = col(h, /type|categ/), cu = col(h, /unit/), cr = col(h, /rate|price|cost/), cy = col(h, /curr/);
-  const rows = g.slice(hi + 1).filter((r) => s(r[cd])).map((r) => newResource({
-    code: cc >= 0 ? s(r[cc]) : "", desc: s(r[cd]), type: ct >= 0 && s(r[ct]) ? typeOf(s(r[ct])) : "Material",
-    unit: cu >= 0 ? s(r[cu]) || "nr" : "nr", rate: cr >= 0 ? num(r[cr] as any) : 0, currency: cy >= 0 ? s(r[cy]).toUpperCase() : ""
-  }));
+  const cc = col(h, /^code$/, /code/), cd = col(h, /desc/), ct = col(h, /^type$/, /type|categ/), cu = col(h, /^unit$/, /unit|uom/),
+    cr = col(h, /^rate$/, /^(unit )?(rate|price|cost)/, /rate|price|cost/), cy = col(h, /curr/), cn = col(h, /note|remark|source/);
+  const rows = g.slice(hi + 1).filter((r) => s(r[cd])).map((r) => {
+    const rate = cr >= 0 ? s(r[cr]) : "";
+    return Object.assign(newResource({
+      code: cc >= 0 ? s(r[cc]) : "", desc: s(r[cd]), type: ct >= 0 && s(r[ct]) ? typeOf(s(r[ct])) : "Material",
+      unit: cu >= 0 ? s(r[cu]) || "nr" : "nr", rate: num(rate), currency: cy >= 0 ? s(r[cy]).toUpperCase() : "",
+      notes: cn >= 0 ? s(r[cn]) : undefined
+    }), { gang: /gang|composite/i.test(rate) });
+  });
   return { rows };
+}
+
+/** Gang / composite components: Gang code, Component code, Qty. */
+export function componentsFromGrid(g: Grid): { gang: string; comp: string; qty: number }[] {
+  const hi = findHeader(g, /component/i);
+  if (hi < 0) return [];
+  const h = g[hi].map((v) => s(v).toLowerCase());
+  const cg = col(h, /gang|composite|parent/), cc = col(h, /component/), cq = col(h, /qty|quant/);
+  if (cg < 0 || cc < 0) return [];
+  return g.slice(hi + 1).filter((r) => s(r[cg]) && s(r[cc])).map((r) => ({ gang: s(r[cg]), comp: s(r[cc]), qty: cq >= 0 ? num(r[cq] as any) : 1 }));
+}
+
+/** Merge an imported resource list into a project by code: existing codes are updated, new ones added. Mutates p. */
+export function mergeResources(p: Project, sheets: { name: string; grid: Grid }[]) {
+  const main = sheets.find((x) => !/component/i.test(x.name) && findHeader(x.grid, /desc/i) >= 0);
+  if (!main) return { error: "No sheet with a Description column was found." };
+  const r = resourcesFromGrid(main.grid);
+  if (r.error) return { error: r.error };
+  let added = 0, updated = 0, comps = 0;
+  const missing = new Set<string>();
+  for (const n of r.rows) {
+    const { gang, ...res } = n;
+    const ex = res.code ? p.resources.find((q) => q.code.toLowerCase() === res.code.toLowerCase()) : undefined;
+    if (ex) {
+      ex.desc = res.desc; ex.unit = res.unit; ex.type = res.type;
+      if (!gang && !ex.components.length) { ex.rate = res.rate; ex.currency = res.currency; }
+      if (res.notes) ex.notes = res.notes;
+      updated++;
+    } else { p.resources.push(res); added++; }
+  }
+  const compSheet = sheets.find((x) => /component|gang/i.test(x.name));
+  if (compSheet) {
+    const byCode = (c: string) => p.resources.find((q) => q.code.toLowerCase() === c.toLowerCase());
+    const grouped: Record<string, { comp: string; qty: number }[]> = {};
+    for (const c of componentsFromGrid(compSheet.grid)) (grouped[c.gang] ||= []).push(c);
+    for (const [g, list] of Object.entries(grouped)) {
+      const gang = byCode(g);
+      if (!gang) { missing.add(g); continue; }
+      const next = list.map((c) => ({ comp: byCode(c.comp), qty: c.qty })).filter((c) => c.comp && c.comp.id !== gang.id);
+      list.forEach((c) => { if (!byCode(c.comp)) missing.add(c.comp); });
+      gang.components = next.map((c) => ({ resId: c.comp!.id, qty: c.qty }));
+      comps += next.length;
+    }
+  }
+  return { added, updated, comps, missing: [...missing] };
+}
+
+/** Resource list (and gang components) as sheets for export. */
+export function resourceSheets(p: Project, base: Record<string, { rate: number }>): Sheet[] {
+  const byId = Object.fromEntries(p.resources.map((r) => [r.id, r]));
+  const sorted = [...p.resources].sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true }));
+  return [
+    {
+      name: "Resources",
+      columns: ["Code", "Description", "Type", "Unit", "Rate", "Currency", `Rate (${p.settings.currency})`, "Notes"],
+      rows: sorted.map((r) => [r.code, r.desc, r.type, r.unit, r.components.length ? "gang" : num(r.rate), r.components.length ? "" : r.currency || p.settings.currency, base[r.id]?.rate ?? 0, r.notes || ""]),
+      numeric: [false, false, false, false, true, false, true, false]
+    },
+    {
+      name: "Gang components",
+      columns: ["Gang code", "Gang description", "Component code", "Component description", "Qty"],
+      rows: sorted.flatMap((r) => r.components.map((c) => [r.code, r.desc, byId[c.resId]?.code || "", byId[c.resId]?.desc || "", num(c.qty)])),
+      numeric: [false, false, false, false, true]
+    }
+  ];
 }
 
 export function costsFromGrid(g: Grid, p: Project): { rows: CostEntry[]; error?: string } {
