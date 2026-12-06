@@ -65,11 +65,22 @@ export const REPORTS: ReportDef[] = [
     }
   },
   {
-    key: "resources", name: "Resource requirement", group: "Tender",
+    key: "resources", name: "Resource requirement (by section)", group: "Tender",
     build: ({ p, c }) => {
-      const d = p.settings.dec;
-      const rows = p.resources.filter((x) => c.resourceUse[x.id]).map((x) => [x.code, x.desc, x.type, x.unit, r(c.resourceUse[x.id].qty, 2), r(c.res[x.id].rate, d), r(c.resourceUse[x.id].cost, d)]);
-      return { name: "Resources", title: `${p.settings.name} — Resource requirement`, columns: ["Code", "Description", "Type", "Unit", "Total qty", "Rate", "Total cost"], rows, numeric: [false, false, false, false, true, true, true] };
+      const d = p.settings.dec, rows: Sheet["rows"] = [], tot: number[] = [];
+      const used = p.resources.filter((x) => c.resourceUse[x.id]);
+      const secs = [...new Set(used.map((x) => x.section || ""))].sort((a, b) => (a || "~").localeCompare(b || "~"));
+      let grand = 0;
+      for (const sec of secs) {
+        const list = used.filter((x) => (x.section || "") === sec).sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true }));
+        rows.push([sec || "Unassigned", "", "", "", null, null, null]);
+        let sub = 0;
+        for (const x of list) { const u = c.resourceUse[x.id]; sub += u.cost; rows.push(["", x.code, x.desc, x.type, r(u.qty, 2), r(c.res[x.id].rate, d), r(u.cost, d)]); }
+        tot.push(rows.length); rows.push(["", "", `Total ${sec || "unassigned"}`, "", null, null, r(sub, d)]);
+        grand += sub;
+      }
+      tot.push(rows.length); rows.push(["", "", "TOTAL RESOURCE COST", "", null, null, r(grand, d)]);
+      return { name: "Resources", title: `${p.settings.name} — Resource requirement by section`, columns: ["Section", "Code", "Description", "Type", "Total qty", "Rate", "Total cost"], rows, numeric: [false, false, false, false, true, true, true], totalRows: tot };
     }
   },
   {

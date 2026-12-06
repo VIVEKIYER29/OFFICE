@@ -10,7 +10,7 @@ It covers the whole job, from tender to final account:
 | | **Item worksheet** | Rate build-up from resources: usage per unit *or* output per hour × gang size, waste %, cost split by type, manual rate override, copy build-up from another item. |
 | | **Dimension sheets** | Times × L × W × D rows with deductions; can drive the BOQ quantity. |
 | | **Take-off** | **CAD drawings (DXF)** from AutoCAD or any CAD program, measured in real drawing units with no calibration: pick a line or outline to take its length, perimeter or area, or trace with snapping to ends and corners; layer on/off; blocks, arcs, polyline bulges, circles, ellipses and splines. Also PDF sheets and images with per-sheet calibration. Length / area / count measures go to an item's dimension sheet. DWG files: save as DXF first (Save As → DXF, or DXFOUT). |
-| | **Resources** | Labour, plant, material, subcontract, other; foreign-currency rates; composite resources (gangs, crews, mixes) built from other resources; total quantity and cost per resource; bulk % rate adjustment; import and export to Excel / CSV (a *Gang components* sheet carries gang make-ups; matching codes are updated on import). |
+| | **Resources** | Labour, plant, material, subcontract, other; grouped into sections (Project management, Dredging, Breakwater … — your own names) with section subtotals, filter, rename and rate adjustment by section; foreign-currency rates; composite resources (gangs, crews, mixes) built from other resources; total quantity and cost per resource; bulk % rate adjustment; import and export to Excel / CSV (a *Gang components* sheet carries gang make-ups; matching codes are updated on import). |
 | | **Quotations** | Enquiries with several suppliers, discounts, currencies, gaps plugged at the highest price, ranking, and accepted prices written to resources. |
 | | **Preliminaries** | Fixed, time-related and value-related items, priced directly or from resources. |
 | | **Adjudication** | Mark-ups by resource type plus overheads, risk and profit; preliminaries as a separate bill or spread into rates; rate rounding; solve profit for a target tender sum; items-by-value review with margin per item. |
@@ -23,7 +23,7 @@ It covers the whole job, from tender to final account:
 | | **Cost control** | Cost ledger, budget vs actual by item and type, earned value (EV, AC, PV, CPI, SPI), estimate to complete (calculated or manual), forecast final cost and margin. |
 | | **Price adjustment** | Indexation formula Pn = a + Σ wᵢ·Iᵢ/I₀ᵢ, applied period by period to certificates. |
 | Data | **Item library** | Priced items with their build-ups, shared across estimates. |
-| | **Reports** | Priced and unpriced BOQ, tender summary, rate analysis, resource requirement, programme, cash flow, IPCs, measurement, cost report, cost by type, variation and subcontract registers — on screen, print, .xlsx or .csv. |
+| | **Reports** | Priced and unpriced BOQ, tender summary, rate analysis, resource requirement by section, programme, cash flow, IPCs, measurement, cost report, cost by type, variation and subcontract registers — on screen, print, .xlsx or .csv. |
 | | **Import / export** | Import client BOQs, resource rate lists and actual costs (SAP / accounts exports) from Excel or CSV; export a full workbook; backup and restore estimates and the library. |
 
 Undo / redo (Ctrl+Z / Ctrl+Y) covers every change. A sample marine estimate with **illustrative** rates loads on first run.

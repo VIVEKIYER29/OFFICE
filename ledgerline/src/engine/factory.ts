@@ -3,6 +3,14 @@ import {
   type Resource, type ResType
 } from "./types";
 
+/** Suggested resource sections; any other name can be typed. */
+export const DEFAULT_SECTIONS = [
+  "Project management", "Site establishment", "Temporary works", "Dredging", "Reclamation", "Breakwater", "Revetment",
+  "Quay wall", "Piling", "Marine works", "Concrete works", "Steel works", "Earthworks", "Roads & paving", "MEP", "Testing & commissioning"
+];
+export const sectionsOf = (resources: { section?: string }[]) =>
+  [...new Set([...resources.map((r) => (r.section || "").trim()).filter(Boolean), ...DEFAULT_SECTIONS])];
+
 export const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-3);
 
 export const newItem = (o: Partial<Item> = {}): Item => ({
@@ -11,7 +19,7 @@ export const newItem = (o: Partial<Item> = {}): Item => ({
 });
 export const newHeading = (o: Partial<Heading> = {}): Heading => ({ id: uid(), kind: "heading", ref: "", desc: "New section", ...o });
 export const newResource = (o: Partial<Resource> = {}): Resource => ({
-  id: uid(), code: "", desc: "New resource", type: "Material", unit: "nr", rate: 0, currency: "", components: [], ...o
+  id: uid(), code: "", desc: "New resource", type: "Material", section: "", unit: "nr", rate: 0, currency: "", components: [], ...o
 });
 export const newLine = (resId: string, o: Partial<BuildLine> = {}): BuildLine => ({
   id: uid(), resId, usage: 1, output: "", count: "", waste: 0, ...o
@@ -71,8 +79,15 @@ export function sampleProject(): Project {
     R("M05", "Geotextile 400 g/m²", "Material", "m2", 0.95), R("S01", "Survey & setting out", "Subcontract", "day", 120),
     R("O01", "Site office & welfare (monthly)", "Other", "month", 1850), R("O02", "Insurances (CAR)", "Other", "sum", 9500)
   ];
+  const SEC: Record<string, string> = {
+    S01: "Project management", O01: "Project management", O02: "Project management",
+    L01: "Concrete works", L02: "Concrete works", L03: "Earthworks", P03: "Concrete works", P04: "Concrete works",
+    M01: "Concrete works", M02: "Concrete works", M03: "Concrete works",
+    P01: "Earthworks", P02: "Earthworks", M04: "Breakwater", M05: "Breakwater", L04: "Marine works", P05: "Marine works"
+  };
+  res.forEach((r) => (r.section = SEC[r.code] || ""));
   const id = (c: string) => res.find((r) => r.code === c)!.id;
-  const gang = newResource({ code: "G01", desc: "Dive team: 3 divers + boat", type: "Labour", unit: "hr",
+  const gang = newResource({ code: "G01", desc: "Dive team: 3 divers + boat", type: "Labour", section: "Marine works", unit: "hr",
     components: [{ resId: id("L04"), qty: 3 }, { resId: id("P05"), qty: 1 }] });
   res.push(gang);
   p.resources = res;

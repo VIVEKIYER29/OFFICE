@@ -92,19 +92,20 @@ export function boqFromGrid(g: Grid): { rows: BoqRow[]; error?: string } {
 
 const typeOf = (v: string): ResType => (RES_TYPES.find((t) => t.toLowerCase().startsWith(v.toLowerCase().slice(0, 3))) || "Material") as ResType;
 
-export function resourcesFromGrid(g: Grid): { rows: (Resource & { gang?: boolean })[]; error?: string } {
+export function resourcesFromGrid(g: Grid): { rows: (Resource & { gang?: boolean; hasSection?: boolean })[]; error?: string } {
   const hi = findHeader(g, /desc/i);
   if (hi < 0) return { rows: [], error: "No header row with a Description column was found." };
   const h = g[hi].map((v) => s(v).toLowerCase());
   const cc = col(h, /^code$/, /code/), cd = col(h, /desc/), ct = col(h, /^type$/, /type|categ/), cu = col(h, /^unit$/, /unit|uom/),
-    cr = col(h, /^rate$/, /^(unit )?(rate|price|cost)/, /rate|price|cost/), cy = col(h, /curr/), cn = col(h, /note|remark|source/);
+    cr = col(h, /^rate$/, /^(unit )?(rate|price|cost)/, /rate|price|cost/), cy = col(h, /curr/), cn = col(h, /note|remark|source/),
+    cs = col(h, /^section$/, /section|work ?package|discipline|cost ?cent|group/);
   const rows = g.slice(hi + 1).filter((r) => s(r[cd])).map((r) => {
     const rate = cr >= 0 ? s(r[cr]) : "";
     return Object.assign(newResource({
       code: cc >= 0 ? s(r[cc]) : "", desc: s(r[cd]), type: ct >= 0 && s(r[ct]) ? typeOf(s(r[ct])) : "Material",
       unit: cu >= 0 ? s(r[cu]) || "nr" : "nr", rate: num(rate), currency: cy >= 0 ? s(r[cy]).toUpperCase() : "",
-      notes: cn >= 0 ? s(r[cn]) : undefined
-    }), { gang: /gang|composite/i.test(rate) });
+      notes: cn >= 0 ? s(r[cn]) : undefined, section: cs >= 0 ? s(r[cs]) : ""
+    }), { gang: /gang|composite/i.test(rate), hasSection: cs >= 0 });
   });
   return { rows };
 }
@@ -128,12 +129,13 @@ export function mergeResources(p: Project, sheets: { name: string; grid: Grid }[
   let added = 0, updated = 0, comps = 0;
   const missing = new Set<string>();
   for (const n of r.rows) {
-    const { gang, ...res } = n;
+    const { gang, hasSection, ...res } = n;
     const ex = res.code ? p.resources.find((q) => q.code.toLowerCase() === res.code.toLowerCase()) : undefined;
     if (ex) {
       ex.desc = res.desc; ex.unit = res.unit; ex.type = res.type;
       if (!gang && !ex.components.length) { ex.rate = res.rate; ex.currency = res.currency; }
       if (res.notes) ex.notes = res.notes;
+      if (hasSection && res.section) ex.section = res.section;
       updated++;
     } else { p.resources.push(res); added++; }
   }
@@ -157,13 +159,13 @@ export function mergeResources(p: Project, sheets: { name: string; grid: Grid }[
 /** Resource list (and gang components) as sheets for export. */
 export function resourceSheets(p: Project, base: Record<string, { rate: number }>): Sheet[] {
   const byId = Object.fromEntries(p.resources.map((r) => [r.id, r]));
-  const sorted = [...p.resources].sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true }));
+  const sorted = [...p.resources].sort((a, b) => (a.section || "~").localeCompare(b.section || "~") || a.code.localeCompare(b.code, undefined, { numeric: true }));
   return [
     {
       name: "Resources",
-      columns: ["Code", "Description", "Type", "Unit", "Rate", "Currency", `Rate (${p.settings.currency})`, "Notes"],
-      rows: sorted.map((r) => [r.code, r.desc, r.type, r.unit, r.components.length ? "gang" : num(r.rate), r.components.length ? "" : r.currency || p.settings.currency, base[r.id]?.rate ?? 0, r.notes || ""]),
-      numeric: [false, false, false, false, true, false, true, false]
+      columns: ["Section", "Code", "Description", "Type", "Unit", "Rate", "Currency", `Rate (${p.settings.currency})`, "Notes"],
+      rows: sorted.map((r) => [r.section || "", r.code, r.desc, r.type, r.unit, r.components.length ? "gang" : num(r.rate), r.components.length ? "" : r.currency || p.settings.currency, base[r.id]?.rate ?? 0, r.notes || ""]),
+      numeric: [false, false, false, false, false, true, false, true, false]
     },
     {
       name: "Gang components",

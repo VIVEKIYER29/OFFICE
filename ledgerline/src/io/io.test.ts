@@ -65,3 +65,27 @@ describe("resource import / export", () => {
     expect(p.resources.find((x) => x.code === "L03")!.rate).toBe(1.6);
   });
 });
+
+describe("resource sections", () => {
+  const toGrid = (sh: Sheet) => [sh.columns, ...sh.rows].map((r) => r.map((v) => (v == null ? "" : v)));
+  it("exports and re-imports the section of every resource", () => {
+    const src = sampleProject();
+    const sheets = resourceSheets(src, calc(src).res).map((s) => ({ name: s.name, grid: toGrid(s) }));
+    const dst = blankProject();
+    mergeResources(dst, sheets);
+    for (const r of src.resources) expect(dst.resources.find((x) => x.code === r.code)!.section).toBe(r.section);
+    expect(src.resources.find((x) => x.code === "M04")!.section).toBe("Breakwater");
+  });
+  it("keeps existing sections when the import file has no Section column", () => {
+    const p = sampleProject();
+    mergeResources(p, [{ name: "Rates", grid: [["Code", "Description", "Type", "Unit", "Rate"], ["M04", "Rock armour", "Material", "t", 8.4]] }]);
+    const r = p.resources.find((x) => x.code === "M04")!;
+    expect(r.section).toBe("Breakwater");
+    expect(r.rate).toBe(8.4);
+  });
+  it("sets sections from a Section column on import", () => {
+    const p = sampleProject();
+    mergeResources(p, [{ name: "Rates", grid: [["Section", "Code", "Description", "Type", "Unit", "Rate"], ["Dredging", "D01", "Cutter suction dredger", "Plant", "hr", 950], ["Breakwater", "M04", "Rock armour", "Material", "t", 7.9]] }]);
+    expect(p.resources.find((x) => x.code === "D01")!.section).toBe("Dredging");
+  });
+});

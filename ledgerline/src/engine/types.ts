@@ -16,6 +16,7 @@ export interface Resource {
   code: string;
   desc: string;
   type: ResType;
+  section: string; // work section / cost centre, e.g. "Dredging", "Breakwater" ("" = unassigned)
   unit: string;
   rate: NumLike; // in `currency`
   currency: string; // "" = base currency

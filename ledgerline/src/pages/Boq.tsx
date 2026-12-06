@@ -196,7 +196,10 @@ function BuildUp({ it, p, c, mod }: { it: Item; p: Project; c: Calc; mod: (fn: (
   if (!p.resources.length) return <p className="muted">Add resources on the Resources page first, then price this item from them.</p>;
   const setLine = (lid: string, f: string, v: unknown) => mod((i) => { const b: any = i.build.find((q) => q.id === lid); if (b) b[f] = v; });
   const x = c.items[it.id];
-  const opts = [...p.resources].sort((a, b) => a.code.localeCompare(b.code)).map((r) => [r.id, `${r.code} ${r.desc}`] as [string, string]);
+  const groups = new Map<string, typeof p.resources>();
+  [...p.resources].sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true }))
+    .forEach((r) => { const k = (r.section || "").trim() || "Unassigned"; groups.set(k, [...(groups.get(k) || []), r]); });
+  const groupNames = [...groups.keys()].sort((a, b) => (a === "Unassigned" ? 1 : b === "Unassigned" ? -1 : a.localeCompare(b)));
   return (
     <>
       <div className="scroll">
@@ -208,7 +211,11 @@ function BuildUp({ it, p, c, mod }: { it: Item; p: Project; c: Calc; mod: (fn: (
               const u = lineUsage(b) * (1 + num(b.waste) / 100);
               return (
                 <tr key={b.id}>
-                  <td><Sel label="Resource" value={b.resId} options={opts} onChange={(v) => setLine(b.id, "resId", v)} width={112} /></td>
+                  <td>
+                    <select aria-label="Resource" value={b.resId} onChange={(e) => setLine(b.id, "resId", e.target.value)} style={{ width: 112 }}>
+                      {groupNames.map((g) => <optgroup key={g} label={g}>{groups.get(g)!.map((o) => <option key={o.id} value={o.id}>{o.code} {o.desc}</option>)}</optgroup>)}
+                    </select>
+                  </td>
                   <td><Cell num label="Usage per unit" value={num(b.output) > 0 ? +lineUsage(b).toFixed(5) : b.usage} disabled={num(b.output) > 0} onCommit={(v) => setLine(b.id, "usage", v)} width={62} /></td>
                   <td><Cell num label="Output per hour" value={b.output} onCommit={(v) => setLine(b.id, "output", v)} width={48} /></td>
                   <td><Cell num label="Number working" value={b.count} onCommit={(v) => setLine(b.id, "count", v)} width={36} /></td>

@@ -1,9 +1,12 @@
 import { useState } from "react";
 import { num } from "../engine/calc";
-import { newResource } from "../engine/factory";
-import { RES_TYPES, type ResType } from "../engine/types";
+import { newResource, sectionsOf } from "../engine/factory";
+import { RES_TYPES, type Resource, type ResType } from "../engine/types";
 import { exportResources, importResources } from "../io/resourceActions";
 import { Cell, DeleteButton, Field, fmt, fq, Head, Sel, useModel, useNotify, useUpdate } from "../ui/kit";
+
+const UNASSIGNED = "\u0000";
+const secName = (s: string) => (s === UNASSIGNED || !s ? "Unassigned" : s);
 
 export default function Resources() {
   const { p, c } = useModel();
@@ -11,95 +14,145 @@ export default function Resources() {
   const notify = useNotify();
   const [open, setOpen] = useState<string | null>(null);
   const [filter, setFilter] = useState<ResType | "">("");
-  const [adjType, setAdjType] = useState<ResType | "All">("Labour");
+  const [secFilter, setSecFilter] = useState<string>("");
+  const [grouped, setGrouped] = useState(true);
+  const [adjType, setAdjType] = useState<ResType | "All">("All");
+  const [adjSec, setAdjSec] = useState<string>("");
   const [adjPct, setAdjPct] = useState("5");
   const d = p.settings.dec;
   const used: Record<string, number> = {};
   p.items.forEach((i) => i.kind === "item" && i.build.forEach((b) => (used[b.resId] = (used[b.resId] || 0) + 1)));
   p.resources.forEach((r) => r.components.forEach((cp) => (used[cp.resId] = (used[cp.resId] || 0) + 1)));
   p.prelims.forEach((pr) => pr.resId && (used[pr.resId] = (used[pr.resId] || 0) + 1));
-  const set = (id: string, f: string, v: unknown) => update((x) => { const r: any = x.resources.find((q) => q.id === id); if (r) r[f] = v; });
-  const list = p.resources.filter((r) => !filter || r.type === filter);
+  const set = (id: string, f: string, v: unknown) => update((x) => { const r: any = x.resources.find((q) => q.id === id); if (r) r[f] = typeof v === "string" && f === "section" ? v.trim() : v; });
+  const key = (r: Resource) => (r.section || "").trim() || UNASSIGNED;
+  const present = [...new Set(p.resources.map(key))].sort((a, b) => (a === UNASSIGNED ? 1 : b === UNASSIGNED ? -1 : a.localeCompare(b)));
+  const list = p.resources
+    .filter((r) => (!filter || r.type === filter) && (!secFilter || key(r) === secFilter))
+    .sort((a, b) => (grouped ? (key(a) === UNASSIGNED ? 1 : key(b) === UNASSIGNED ? -1 : key(a).localeCompare(key(b))) : 0) || a.code.localeCompare(b.code, undefined, { numeric: true }));
   const currencies = ["", ...p.currencies.map((x) => x.code)];
+  const suggestions = sectionsOf(p.resources);
+  const newSection = secFilter && secFilter !== UNASSIGNED ? secFilter : "";
+  const cols = 12;
+
+  const rows: JSX.Element[] = [];
+  let lastSec: string | null = null;
+  for (const r of list) {
+    const sk = key(r);
+    if (grouped && sk !== lastSec) {
+      lastSec = sk;
+      const members = list.filter((x) => key(x) === sk);
+      const cost = members.reduce((a, x) => a + (c.resourceUse[x.id]?.cost || 0), 0);
+      rows.push(
+        <tr key={"sec-" + sk} className="headrow">
+          <td colSpan={2}>
+            {sk === UNASSIGNED ? <span style={{ padding: "4px 5px", display: "inline-block" }}>Unassigned</span> :
+              <Cell label={`Rename section ${sk}`} value={sk} onCommit={(v) => {
+                const name = v.trim();
+                update((x) => x.resources.forEach((q) => { if ((q.section || "").trim() === sk) q.section = name; }));
+                if (secFilter === sk) setSecFilter(name || UNASSIGNED);
+              }} />}
+          </td>
+          <td colSpan={6} className="muted" style={{ fontWeight: 400 }}>{members.length} resource{members.length === 1 ? "" : "s"}</td>
+          <td className="num">{cost ? fmt(cost, d) : ""}</td>
+          <td colSpan={2}></td>
+          <td><button className="ghost" title="Add a resource to this section" onClick={() => update((x) => { x.resources.push(newResource({ code: "R" + String(x.resources.length + 1).padStart(2, "0"), section: sk === UNASSIGNED ? "" : sk, type: filter || "Material" })); })}>+ Add</button></td>
+        </tr>
+      );
+    }
+    const info = c.res[r.id];
+    const comp = r.components.length > 0;
+    const ru = c.resourceUse[r.id];
+    rows.push(
+      <tr key={r.id} className={open === r.id ? "sel" : ""}>
+        <td><Cell label="Code" value={r.code} onCommit={(v) => set(r.id, "code", v)} width={62} /></td>
+        <td style={{ minWidth: 200 }}><Cell label="Description" value={r.desc} onCommit={(v) => set(r.id, "desc", v)} /></td>
+        <td><Cell label="Section" value={r.section || ""} list="res-sections" placeholder="Unassigned" onCommit={(v) => set(r.id, "section", v)} width={160} /></td>
+        <td><Sel label="Type" value={r.type} options={[...RES_TYPES]} onChange={(v) => set(r.id, "type", v)} width={108} /></td>
+        <td><Cell label="Unit" value={r.unit} onCommit={(v) => set(r.id, "unit", v)} width={52} /></td>
+        <td>{comp ? <div className="num muted">gang</div> : <Cell num label="Rate" value={r.rate} onCommit={(v) => set(r.id, "rate", v)} width={86} />}</td>
+        <td>{comp ? "" : <Sel label="Currency" value={r.currency} options={currencies.map((x) => [x, x || p.settings.currency] as [string, string])} onChange={(v) => set(r.id, "currency", v)} width={72} />}</td>
+        <td className="num">{info?.error ? <span className="ddt">{info.error}</span> : fmt(info?.rate || 0, d)}</td>
+        <td className="num">{ru ? fmt(ru.cost, d) : ""}</td>
+        <td className="num muted">{ru ? fq(ru.qty) : ""}</td>
+        <td className="num muted">{used[r.id] || 0}</td>
+        <td style={{ whiteSpace: "nowrap" }}>
+          <button className="ghost" onClick={() => setOpen(open === r.id ? null : r.id)}>{comp ? "Gang" : "+ Parts"}</button>
+          {!used[r.id] && <DeleteButton onDelete={() => update((x) => { x.resources = x.resources.filter((q) => q.id !== r.id); })} />}
+        </td>
+      </tr>
+    );
+    if (open === r.id)
+      rows.push(
+        <tr key={r.id + "-c"}>
+          <td></td>
+          <td colSpan={cols - 1}>
+            <div className="panel" style={{ margin: "6px 0" }}>
+              <h3 style={{ marginBottom: 6 }}>Components per 1 {r.unit} of {r.desc}</h3>
+              <table>
+                <tbody>
+                  {r.components.map((cp, k) => (
+                    <tr key={k}>
+                      <td><Sel label="Component" value={cp.resId}
+                        options={p.resources.filter((o) => o.id !== r.id).map((o) => [o.id, `${o.code} ${o.desc}`] as [string, string])}
+                        onChange={(v) => update((x) => { x.resources.find((q) => q.id === r.id)!.components[k].resId = v; })} /></td>
+                      <td style={{ width: 100 }}><Cell num label="Quantity" value={cp.qty} onCommit={(v) => update((x) => { x.resources.find((q) => q.id === r.id)!.components[k].qty = v; })} /></td>
+                      <td className="num" style={{ width: 110 }}>{fmt((c.res[cp.resId]?.rate || 0) * num(cp.qty), d)}</td>
+                      <td style={{ width: 30 }}><button className="ghost danger" aria-label="Remove component" onClick={() => update((x) => { x.resources.find((q) => q.id === r.id)!.components.splice(k, 1); })}>×</button></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <div className="row" style={{ marginTop: 8 }}>
+                <button onClick={() => update((x) => { const o = x.resources.find((q) => q.id !== r.id); if (o) x.resources.find((q) => q.id === r.id)!.components.push({ resId: o.id, qty: 1 }); })}>+ Component</button>
+                <span className="muted">{r.components.length ? `Rate ${fmt(info?.rate || 0, d)} per ${r.unit}` : "Adding a component turns this into a composite resource."}</span>
+              </div>
+            </div>
+          </td>
+        </tr>
+      );
+  }
+  const secOpts: [string, string][] = [["", "All sections"], ...present.map((s) => [s, secName(s)] as [string, string])];
   return (
     <>
       <Head eyebrow="Resource library" title="Labour, plant, materials & subcontract">
-        <label className="btn" htmlFor="res-import" title="Excel or CSV: Code, Description, Type, Unit, Rate, Currency">Import…</label>
+        <label className="btn" htmlFor="res-import" title="Excel or CSV: Section, Code, Description, Type, Unit, Rate, Currency">Import…</label>
         <input id="res-import" type="file" accept=".xlsx,.csv,.txt" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) importResources(f, p, update, notify); e.target.value = ""; }} />
         <button onClick={() => exportResources(p, "xlsx")} disabled={!p.resources.length}>Export .xlsx</button>
         <button onClick={() => exportResources(p, "csv")} disabled={!p.resources.length}>Export .csv</button>
-        <Sel label="Filter by type" value={filter} options={[["", "All types"], ...RES_TYPES.map((t) => [t, t] as [ResType, string])]} onChange={setFilter} />
-        <button onClick={() => update((x) => { x.resources.push(newResource({ code: "G" + String(x.resources.length + 1).padStart(2, "0"), desc: "New gang", type: "Labour", unit: "hr", components: [] })); })}>+ Composite (gang)</button>
-        <button className="pri" onClick={() => update((x) => { x.resources.push(newResource({ code: "R" + String(x.resources.length + 1).padStart(2, "0"), type: filter || "Material" })); })}>+ Resource</button>
+        <button onClick={() => update((x) => { x.resources.push(newResource({ code: "G" + String(x.resources.length + 1).padStart(2, "0"), desc: "New gang", type: "Labour", section: newSection, unit: "hr", components: [] })); })}>+ Composite (gang)</button>
+        <button className="pri" onClick={() => update((x) => { x.resources.push(newResource({ code: "R" + String(x.resources.length + 1).padStart(2, "0"), type: filter || "Material", section: newSection })); })}>+ Resource</button>
       </Head>
-      <p className="note" style={{ marginBottom: 12 }}>Change a rate and every item that uses it re-prices. Foreign-currency rates convert at the exchange rates on Projects & settings. Composite resources (gangs, crews, mixes) take their rate from their components. Import updates resources with a matching code and adds the rest; the Excel export includes a Gang components sheet that imports back.</p>
+      <div className="row" style={{ marginBottom: 10 }}>
+        <Sel label="Filter by section" value={secFilter} options={secOpts} onChange={setSecFilter} />
+        <Sel label="Filter by type" value={filter} options={[["", "All types"], ...RES_TYPES.map((t) => [t, t] as [ResType, string])]} onChange={setFilter} />
+        <label className="row muted"><input type="checkbox" checked={grouped} onChange={(e) => setGrouped(e.target.checked)} /> Group by section</label>
+        <span className="muted">{list.length} of {p.resources.length} resources</span>
+      </div>
+      <datalist id="res-sections">{suggestions.map((s) => <option key={s} value={s} />)}</datalist>
+      <p className="note" style={{ marginBottom: 12 }}>Give each resource a section (Project management, Dredging, Breakwater …): type a new name or pick one from the list. Rename a section from its heading row. Change a rate and every item that uses it re-prices; foreign-currency rates convert at the exchange rates on Projects & settings; gangs take their rate from their components. Import and export include the Section column.</p>
       <div className="scroll tall">
         <table>
-          <thead><tr><th>Code</th><th>Description</th><th>Type</th><th>Unit</th><th className="num">Rate</th><th>Cur.</th><th className="num">Rate ({p.settings.currency})</th><th className="num">Total qty</th><th className="num">Total cost</th><th className="num">Used</th><th></th></tr></thead>
+          <thead><tr><th>Code</th><th>Description</th><th>Section</th><th>Type</th><th>Unit</th><th className="num">Rate</th><th>Cur.</th><th className="num">Rate ({p.settings.currency})</th><th className="num">Total cost</th><th className="num">Total qty</th><th className="num">Used</th><th></th></tr></thead>
           <tbody>
-            {list.map((r) => {
-              const info = c.res[r.id];
-              const comp = r.components.length > 0;
-              const ru = c.resourceUse[r.id];
-              return [
-                <tr key={r.id} className={open === r.id ? "sel" : ""}>
-                  <td style={{ width: 80 }}><Cell label="Code" value={r.code} onCommit={(v) => set(r.id, "code", v)} /></td>
-                  <td style={{ minWidth: 220 }}><Cell label="Description" value={r.desc} onCommit={(v) => set(r.id, "desc", v)} /></td>
-                  <td style={{ width: 120 }}><Sel label="Type" value={r.type} options={[...RES_TYPES]} onChange={(v) => set(r.id, "type", v)} /></td>
-                  <td style={{ width: 70 }}><Cell label="Unit" value={r.unit} onCommit={(v) => set(r.id, "unit", v)} /></td>
-                  <td style={{ width: 110 }}>{comp ? <div className="num muted">gang</div> : <Cell num label="Rate" value={r.rate} onCommit={(v) => set(r.id, "rate", v)} />}</td>
-                  <td style={{ width: 80 }}>{comp ? "" : <Sel label="Currency" value={r.currency} options={currencies.map((x) => [x, x || p.settings.currency] as [string, string])} onChange={(v) => set(r.id, "currency", v)} />}</td>
-                  <td className="num">{info?.error ? <span className="ddt">{info.error}</span> : fmt(info?.rate || 0, d)}</td>
-                  <td className="num muted">{ru ? fq(ru.qty) : ""}</td>
-                  <td className="num">{ru ? fmt(ru.cost, d) : ""}</td>
-                  <td className="num muted">{used[r.id] || 0}</td>
-                  <td style={{ whiteSpace: "nowrap" }}>
-                    <button className="ghost" onClick={() => setOpen(open === r.id ? null : r.id)}>{comp ? "Gang" : "+ Parts"}</button>
-                    {!used[r.id] && <DeleteButton onDelete={() => update((x) => { x.resources = x.resources.filter((q) => q.id !== r.id); })} />}
-                  </td>
-                </tr>,
-                open === r.id && (
-                  <tr key={r.id + "-c"}>
-                    <td></td>
-                    <td colSpan={10}>
-                      <div className="panel" style={{ margin: "6px 0" }}>
-                        <h3 style={{ marginBottom: 6 }}>Components per 1 {r.unit} of {r.desc}</h3>
-                        <table>
-                          <tbody>
-                            {r.components.map((cp, k) => (
-                              <tr key={k}>
-                                <td><Sel label="Component" value={cp.resId}
-                                  options={p.resources.filter((o) => o.id !== r.id).map((o) => [o.id, `${o.code} ${o.desc}`] as [string, string])}
-                                  onChange={(v) => update((x) => { x.resources.find((q) => q.id === r.id)!.components[k].resId = v; })} /></td>
-                                <td style={{ width: 100 }}><Cell num label="Quantity" value={cp.qty} onCommit={(v) => update((x) => { x.resources.find((q) => q.id === r.id)!.components[k].qty = v; })} /></td>
-                                <td className="num" style={{ width: 110 }}>{fmt((c.res[cp.resId]?.rate || 0) * num(cp.qty), d)}</td>
-                                <td style={{ width: 30 }}><button className="ghost danger" aria-label="Remove component" onClick={() => update((x) => { x.resources.find((q) => q.id === r.id)!.components.splice(k, 1); })}>×</button></td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                        <div className="row" style={{ marginTop: 8 }}>
-                          <button onClick={() => update((x) => { const o = x.resources.find((q) => q.id !== r.id); if (o) x.resources.find((q) => q.id === r.id)!.components.push({ resId: o.id, qty: 1 }); })}>+ Component</button>
-                          <span className="muted">{r.components.length ? `Rate ${fmt(info?.rate || 0, d)} per ${r.unit}` : "Adding a component turns this into a composite resource."}</span>
-                        </div>
-                      </div>
-                    </td>
-                  </tr>
-                )
-              ];
-            })}
-            {!list.length && <tr><td colSpan={11} className="muted">No resources yet.</td></tr>}
+            {rows}
+            {!list.length && <tr><td colSpan={cols} className="muted">{p.resources.length ? "No resources match the filters." : "No resources yet."}</td></tr>}
           </tbody>
         </table>
       </div>
       <div className="panel row" style={{ marginTop: 16 }}>
         <h3>Adjust rates</h3>
+        <Field label="Section"><Sel label="Section to adjust" value={adjSec} options={secOpts} onChange={setAdjSec} /></Field>
         <Field label="Resource type"><Sel label="Type to adjust" value={adjType} options={["All", ...RES_TYPES] as (ResType | "All")[]} onChange={setAdjType} /></Field>
         <Field label="Change %"><input aria-label="Change percent" className="num" value={adjPct} onChange={(e) => setAdjPct(e.target.value)} style={{ width: 90 }} /></Field>
         <button onClick={() => {
           const k = 1 + num(adjPct) / 100;
-          update((x) => x.resources.forEach((r) => { if (!r.components.length && (adjType === "All" || r.type === adjType)) r.rate = +(num(r.rate) * k).toFixed(4); }));
-          notify(`${adjType === "All" ? "All" : adjType} rates changed by ${adjPct}%`);
+          let n = 0;
+          update((x) => x.resources.forEach((r) => {
+            if (r.components.length || (adjType !== "All" && r.type !== adjType) || (adjSec && key(r) !== adjSec)) return;
+            r.rate = +(num(r.rate) * k).toFixed(4); n++;
+          }));
+          notify(`${n} rate${n === 1 ? "" : "s"} changed by ${adjPct}%${adjSec ? ` in ${secName(adjSec)}` : ""}`);
         }}>Apply</button>
         <span className="muted">Use for escalation to tender date or a revised rate basis. Undo reverses it.</span>
       </div>
