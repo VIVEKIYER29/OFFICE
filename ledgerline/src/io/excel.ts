@@ -1,0 +1,156 @@
+import type ExcelJS from "exceljs";
+const loadExcel = async () => (await import("exceljs")).default;
+import { num } from "../engine/calc";
+import { newHeading, newItem, newResource, uid } from "../engine/factory";
+import { RES_TYPES, type BoqRow, type CostEntry, type Item, type Project, type Resource, type ResType } from "../engine/types";
+
+export type Grid = (string | number)[][];
+
+function parseCsv(text: string): Grid {
+  const rows: Grid = [];
+  let row: (string | number)[] = [], cell = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) {
+      if (ch === '"' && text[i + 1] === '"') { cell += '"'; i++; }
+      else if (ch === '"') q = false;
+      else cell += ch;
+    } else if (ch === '"') q = true;
+    else if (ch === "," || ch === "\t" || ch === ";") { row.push(cell); cell = ""; }
+    else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      row.push(cell); rows.push(row); row = []; cell = "";
+    } else cell += ch;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows;
+}
+
+function cellValue(v: ExcelJS.CellValue): string | number {
+  if (v == null) return "";
+  if (typeof v === "number" || typeof v === "string") return v;
+  if (v instanceof Date) return v.toISOString().slice(0, 10);
+  if (typeof v === "boolean") return v ? "TRUE" : "FALSE";
+  const o = v as any;
+  if ("result" in o) return cellValue(o.result);
+  if ("richText" in o) return o.richText.map((r: any) => r.text).join("");
+  if ("text" in o) return String(o.text);
+  return "";
+}
+
+/** Read the first worksheet of an .xlsx, or a .csv / .txt file, as a grid. */
+export async function readGrid(file: File): Promise<Grid> {
+  if (/\.(csv|txt|tsv)$/i.test(file.name)) return parseCsv(await file.text());
+  const X = await loadExcel();
+  const wb = new X.Workbook();
+  await wb.xlsx.load(await file.arrayBuffer());
+  const ws = wb.worksheets.find((w) => w.actualRowCount > 0) || wb.worksheets[0];
+  if (!ws) return [];
+  const out: Grid = [];
+  ws.eachRow({ includeEmpty: true }, (r, n) => {
+    const vals: (string | number)[] = [];
+    for (let c = 1; c <= ws.columnCount; c++) vals.push(cellValue(r.getCell(c).value));
+    out[n - 1] = vals;
+  });
+  for (let i = 0; i < out.length; i++) if (!out[i]) out[i] = [];
+  return out;
+}
+
+const s = (v: unknown) => String(v ?? "").trim();
+function findHeader(g: Grid, must: RegExp) {
+  for (let i = 0; i < Math.min(g.length, 40); i++) if ((g[i] || []).some((v) => must.test(s(v)))) return i;
+  return -1;
+}
+function col(h: string[], ...res: RegExp[]) {
+  for (const re of res) { const i = h.findIndex((v) => re.test(v)); if (i >= 0) return i; }
+  return -1;
+}
+
+/** BOQ rows from a client bill: needs a Description column; Item/Ref, Unit, Qty, Rate optional. Rows with no unit and no qty become section headings. */
+export function boqFromGrid(g: Grid): { rows: BoqRow[]; error?: string } {
+  const hi = findHeader(g, /desc/i);
+  if (hi < 0) return { rows: [], error: "No header row with a Description column was found in the first 40 rows." };
+  const h = g[hi].map((v) => s(v).toLowerCase());
+  const ci = col(h, /^(item|ref|no\.?|s\.?\s?no|bill|code)/), cd = col(h, /desc/), cu = col(h, /^(unit|uom)/), cq = col(h, /qty|quant/), cr = col(h, /rate/), cc = col(h, /cesmm|class|measurement code/);
+  const rows: BoqRow[] = [];
+  for (const r of g.slice(hi + 1)) {
+    const desc = s(r[cd]), ref = ci >= 0 ? s(r[ci]) : "";
+    if (!desc && !ref) continue;
+    if (/^(total|sub-?total|carried (forward|to)|brought forward)/i.test(desc)) continue;
+    const unit = cu >= 0 ? s(r[cu]) : "", q = cq >= 0 ? s(r[cq]) : "";
+    if (!unit && !q) { rows.push(newHeading({ ref, desc: desc || ref })); continue; }
+    rows.push(newItem({ ref, desc, unit, qty: num(q), code: cc >= 0 ? s(r[cc]) : "", rateOverride: cr >= 0 && s(r[cr]) !== "" ? num(r[cr] as any) : "" }));
+  }
+  return { rows };
+}
+
+const typeOf = (v: string): ResType => (RES_TYPES.find((t) => t.toLowerCase().startsWith(v.toLowerCase().slice(0, 3))) || "Material") as ResType;
+
+export function resourcesFromGrid(g: Grid): { rows: Resource[]; error?: string } {
+  const hi = findHeader(g, /desc/i);
+  if (hi < 0) return { rows: [], error: "No header row with a Description column was found." };
+  const h = g[hi].map((v) => s(v).toLowerCase());
+  const cc = col(h, /code/), cd = col(h, /desc/), ct = col(h, /type|categ/), cu = col(h, /unit/), cr = col(h, /rate|price|cost/), cy = col(h, /curr/);
+  const rows = g.slice(hi + 1).filter((r) => s(r[cd])).map((r) => newResource({
+    code: cc >= 0 ? s(r[cc]) : "", desc: s(r[cd]), type: ct >= 0 && s(r[ct]) ? typeOf(s(r[ct])) : "Material",
+    unit: cu >= 0 ? s(r[cu]) || "nr" : "nr", rate: cr >= 0 ? num(r[cr] as any) : 0, currency: cy >= 0 ? s(r[cy]).toUpperCase() : ""
+  }));
+  return { rows };
+}
+
+export function costsFromGrid(g: Grid, p: Project): { rows: CostEntry[]; error?: string } {
+  const hi = findHeader(g, /amount|value|cost/i);
+  if (hi < 0) return { rows: [], error: "No header row with an Amount column was found." };
+  const h = g[hi].map((v) => s(v).toLowerCase());
+  const cdate = col(h, /date/), cref = col(h, /^(ref|invoice|doc|voucher)/), cdesc = col(h, /desc|narr/), citem = col(h, /item|boq/), ctype = col(h, /type|categ|element/), camt = col(h, /amount|value|cost/);
+  const byRef: Record<string, string> = {};
+  p.items.forEach((i) => { if (i.kind === "item" && i.ref) byRef[i.ref.toLowerCase()] = i.id; });
+  const rows = g.slice(hi + 1).filter((r) => s(r[camt]) !== "").map((r) => ({
+    id: uid(), date: cdate >= 0 ? s(r[cdate]).slice(0, 10) : new Date().toISOString().slice(0, 10), ref: cref >= 0 ? s(r[cref]) : "",
+    desc: cdesc >= 0 ? s(r[cdesc]) : "", itemId: citem >= 0 ? byRef[s(r[citem]).toLowerCase()] || "" : "",
+    type: ctype >= 0 && s(r[ctype]) ? typeOf(s(r[ctype])) : ("Other" as ResType), amount: num(r[camt] as any)
+  }));
+  return { rows };
+}
+
+export interface Sheet { name: string; title?: string; columns: string[]; rows: (string | number | null)[][]; numeric?: boolean[]; totalRows?: number[] }
+
+/** Build a formatted .xlsx workbook. */
+export async function workbook(sheets: Sheet[], dec: number): Promise<Blob> {
+  const X = await loadExcel();
+  const wb = new X.Workbook();
+  wb.creator = "Ledgerline";
+  const fmtNum = dec === 0 ? "#,##0" : "#,##0." + "0".repeat(dec);
+  for (const sh of sheets) {
+    const ws = wb.addWorksheet(sh.name.slice(0, 31).replace(/[\\/?*[\]:]/g, " "));
+    let r = 1;
+    if (sh.title) { ws.getCell(r, 1).value = sh.title; ws.getCell(r, 1).font = { bold: true, size: 13 }; r += 2; }
+    const hr = ws.getRow(r);
+    sh.columns.forEach((cname, k) => {
+      const cell = hr.getCell(k + 1);
+      cell.value = cname; cell.font = { bold: true, color: { argb: "FFFFFFFF" } };
+      cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1E5A85" } };
+    });
+    ws.views = [{ state: "frozen", ySplit: r }];
+    sh.rows.forEach((row, i) => {
+      const rr = ws.getRow(r + 1 + i);
+      row.forEach((v, k) => {
+        const cell = rr.getCell(k + 1);
+        cell.value = v as any;
+        if (typeof v === "number" && sh.numeric?.[k]) cell.numFmt = fmtNum;
+      });
+      if (sh.totalRows?.includes(i)) rr.font = { bold: true };
+    });
+    sh.columns.forEach((cname, k) => {
+      const w = Math.max(cname.length, ...sh.rows.slice(0, 300).map((x) => String(x[k] ?? "").length));
+      ws.getColumn(k + 1).width = Math.min(60, Math.max(8, w + 2));
+    });
+  }
+  const buf = await wb.xlsx.writeBuffer();
+  return new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+}
+
+export const toCsv = (sh: Sheet) =>
+  [sh.columns, ...sh.rows].map((r) => r.map((v) => { const t = String(v ?? ""); return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; }).join(",")).join("\n");
+
+export type { Item };
