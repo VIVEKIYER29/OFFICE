@@ -12,7 +12,9 @@ export interface CpmResult {
 }
 
 /** Critical path method: forward and backward pass with FS / SS / FF / SF links and lags (days). */
-export function cpm(list: Activity[]): CpmResult {
+export function cpm(list: Activity[], startDate?: string): CpmResult {
+  const day0 = startDate ? Date.parse(startDate + "T00:00:00Z") : NaN;
+  const snet = (a: Activity) => (a.notBefore && Number.isFinite(day0) ? Math.round((Date.parse(a.notBefore + "T00:00:00Z") - day0) / 86400000) : 0);
   const ids = new Set(list.map((a) => a.id));
   const byId: Record<string, Activity> = {};
   list.forEach((a) => (byId[a.id] = a));
@@ -41,7 +43,7 @@ export function cpm(list: Activity[]): CpmResult {
   // forward pass
   for (const id of order) {
     const a = acts[id];
-    let es = 0;
+    let es = Math.max(0, snet(byId[id]) || 0);
     for (const p of byId[id].preds) {
       const pa = acts[p.actId];
       if (!pa || p.actId === id) continue;

@@ -54,7 +54,7 @@ export interface Timeline {
 }
 
 export function timeline(p: Project, c: Calc = calcFn(p)): Timeline {
-  const cp = cpm(p.activities);
+  const cp = cpm(p.activities, p.settings.startDate);
   const finish = Math.max(cp.finish, 30);
   const spans: Span[] = [];
   const resSpans: Span[] = [];

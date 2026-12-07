@@ -15,7 +15,7 @@ It covers the whole job, from tender to final account:
 | | **Preliminaries** | Fixed, time-related and value-related items, priced directly or from resources. |
 | | **Adjudication** | Mark-ups by resource type plus overheads, risk and profit; preliminaries as a separate bill or spread into rates; rate rounding; solve profit for a target tender sum; items-by-value review with margin per item. |
 | | **Revisions** | Save estimate revisions, compare item by item, restore. |
-| Plan | **Programme** | Activities with FS / SS / FF / SF links and lags, critical path and float, Gantt bars, BOQ items linked to activities, resource histograms. |
+| Plan | **Programme** | Activities with FS / SS / FF / SF links and lags, critical path and float, Gantt bars, "not before" dates, BOQ items linked to activities, resource histograms. **Import schedules from Primavera P6 or Keystone Scheduler (XER), P6 XML or MS Project XML**: choose the project, replace or update the programme (matching activity codes keep their BOQ links), keep the schedule's dates, WBS grouping, LOE skipped. |
 | | **Cash flow** | Monthly and cumulative value and cost (S-curve), payment delays, retention and advance recovery, funding requirement. |
 | Control | **Valuations** | Cumulative quantities per IPC, approved variations by % complete, materials on site, price adjustment, retention with limit, advance recovery, VAT, amount due, SPI against the programme. |
 | | **Variations** | Register with status, value, our cost, margin, EoT days; lines can use BOQ rates. |

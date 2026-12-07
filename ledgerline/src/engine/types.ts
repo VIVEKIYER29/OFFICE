@@ -131,6 +131,8 @@ export interface Activity {
   name: string;
   dur: NumLike; // calendar days
   preds: Pred[];
+  wbs?: string; // WBS path, e.g. from a P6 import
+  notBefore?: string; // YYYY-MM-DD: start no earlier than (keeps imported P6 dates)
 }
 
 export interface Valuation {
