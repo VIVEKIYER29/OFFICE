@@ -1,0 +1,156 @@
+ERMHDR	19.12	2026-12-07	Project	admin	Keystone	dbxDatabaseNoName	Project Management	USD
+%T	CALENDAR
+%F	clndr_id	default_flag	clndr_name	proj_id	base_clndr_id	last_chng_date	clndr_type	day_hr_cnt	week_hr_cnt	month_hr_cnt	year_hr_cnt	rsrc_private	clndr_data
+%R	1000	Y	6 Day Workweek (Sat-Thu)			2026-12-07 00:00	CA_Base	8	48	208	2496	N	(0||CalendarData()((0||DaysOfWeek()((0||1()((0||0(s|08:00|f|12:00)())(0||1(s|13:00|f|17:00)())))(0||2()((0||0(s|08:00|f|12:00)())(0||1(s|13:00|f|17:00)())))(0||3()((0||0(s|08:00|f|12:00)())(0||1(s|13:00|f|17:00)())))(0||4()((0||0(s|08:00|f|12:00)())(0||1(s|13:00|f|17:00)())))(0||5()((0||0(s|08:00|f|12:00)())(0||1(s|13:00|f|17:00)())))(0||6()())(0||7()((0||0(s|08:00|f|12:00)())(0||1(s|13:00|f|17:00)())))))(0||VIEW(ShowTotal|Y)())(0||Exceptions()())))
+%T	PROJECT
+%F	proj_id	proj_short_name	clndr_id	plan_start_date	plan_end_date	scd_end_date	last_recalc_date	export_flag	def_duration_type	def_complete_pct_type	task_code_base	task_code_step
+%R	100	DEMO-BERTH	1000	2026-09-05 08:00		2027-03-03 17:00	2026-11-08 08:00	Y	DT_FixedDUR2	CP_Drtn	1000	10
+%T	PROJWBS
+%F	wbs_id	proj_id	obs_id	seq_num	proj_node_flag	status_code	wbs_short_name	wbs_name	parent_wbs_id
+%R	2000	100		0	Y	WS_Open	DEMO-BERTH	Demo – Marine Berth Construction	
+%R	2001	100		1	N	WS_Open	1	Project Management	2000
+%R	2002	100		2	N	WS_Open	2	Engineering	2000
+%R	2003	100		3	N	WS_Open	3	Procurement & Mobilisation	2000
+%R	2004	100		4	N	WS_Open	4	Construction	2000
+%R	2005	100		1	N	WS_Open	4.1	Piling	2004
+%R	2006	100		2	N	WS_Open	4.2	Deck & Furniture	2004
+%R	2007	100		5	N	WS_Open	5	Commissioning & Handover	2000
+%T	RSRC
+%F	rsrc_id	clndr_id	rsrc_short_name	rsrc_name	rsrc_type	active_flag
+%R	3001	1000	ENG	Design Engineer	RT_Labor	Y
+%R	3002	1000	PILE-CREW	Piling Crew	RT_Labor	Y
+%R	3003	1000	CRANE-150T	Crawler Crane 150T	RT_Equip	Y
+%R	3004	1000	CIVIL-CREW	Civil / Concrete Crew	RT_Labor	Y
+%R	3005	1000	STEEL	Steel Piles	RT_Mat	Y
+%T	RSRCRATE
+%F	rsrc_rate_id	rsrc_id	max_qty_per_hr	cost_per_qty	start_date
+%R	4001	3001	3	45	1900-01-01 00:00
+%R	4002	3002	2	120	1900-01-01 00:00
+%R	4003	3003	1	210	1900-01-01 00:00
+%R	4004	3004	3	80	1900-01-01 00:00
+%R	4005	3005	0	1150	1900-01-01 00:00
+%T	TASK
+%F	task_id	proj_id	wbs_id	clndr_id	phys_complete_pct	complete_pct_type	task_type	duration_type	status_code	task_code	task_name	total_float_hr_cnt	free_float_hr_cnt	remain_drtn_hr_cnt	target_drtn_hr_cnt	cstr_date	act_start_date	act_end_date	late_start_date	late_end_date	early_start_date	early_end_date	restart_date	reend_date	target_start_date	target_end_date	cstr_type	cstr_date2	cstr_type2	driving_path_flag
+%R	10001	100	2001	1000	0	CP_Drtn	TT_Mile	DT_FixedDUR2	TK_Complete	A1000	Notice to Proceed			0	0		2026-09-05 08:00	2026-09-05 08:00							2026-09-05 08:00	2026-09-05 08:00				N
+%R	10002	100	2001	1000	0	CP_Drtn	TT_LOE	DT_FixedDUR2	TK_Active	A1010	Project Management & Supervision			800	1600		2026-09-05 08:00		2026-11-08 08:00	2027-03-03 17:00	2026-11-08 08:00	2027-03-03 17:00	2026-11-08 08:00	2027-03-03 17:00	2026-09-05 08:00	2027-03-03 17:00				N
+%R	10003	100	2002	1000	0	CP_Drtn	TT_Task	DT_FixedDUR2	TK_Complete	A2000	Geotechnical Investigation Review			0	80		2026-09-05 08:00	2026-09-17 17:00							2026-09-05 08:00	2026-09-17 17:00				N
+%R	10004	100	2002	1000	0	CP_Drtn	TT_Task	DT_FixedDUR2	TK_Active	A2010	Berth Structural Design	0	0	32	240		2026-09-19 08:00		2026-11-08 08:00	2026-11-11 17:00	2026-11-08 08:00	2026-11-11 17:00	2026-11-08 08:00	2026-11-11 17:00	2026-09-19 08:00	2026-11-11 17:00				Y
+%R	10005	100	2002	1000	0	CP_Drtn	TT_FinMile	DT_FixedDUR2	TK_NotStart	A2020	Design Approval by Engineer	0	0	0	0				2026-11-11 17:00	2026-11-11 17:00	2026-11-11 17:00	2026-11-11 17:00	2026-11-11 17:00	2026-11-11 17:00	2026-11-11 17:00	2026-11-11 17:00				Y
+%R	10006	100	2003	1000	0	CP_Drtn	TT_Task	DT_FixedDUR2	TK_Active	A3000	Procure Steel Piles	8	8	112	320		2026-10-03 08:00		2026-11-09 08:00	2026-11-24 17:00	2026-11-08 08:00	2026-11-23 17:00	2026-11-08 08:00	2026-11-23 17:00	2026-10-03 08:00	2026-11-23 17:00				N
+%R	10007	100	2003	1000	0	CP_Drtn	TT_Task	DT_FixedDUR2	TK_NotStart	A3010	Mobilise Piling Equipment	0	0	96	96				2026-11-12 08:00	2026-11-25 17:00	2026-11-12 08:00	2026-11-25 17:00	2026-11-12 08:00	2026-11-25 17:00	2026-11-12 08:00	2026-11-25 17:00				Y
+%R	10008	100	2005	1000	0	CP_Phys	TT_Task	DT_FixedDUR2	TK_NotStart	A4000	Install Steel Piles	0	0	288	288				2026-11-26 08:00	2027-01-06 17:00	2026-11-26 08:00	2027-01-06 17:00	2026-11-26 08:00	2027-01-06 17:00	2026-11-26 08:00	2027-01-06 17:00				Y
+%R	10009	100	2005	1000	0	CP_Drtn	TT_Task	DT_FixedDUR2	TK_NotStart	A4010	Pile Cut-off & Infill Concrete	0	0	96	96				2026-12-27 08:00	2027-01-09 17:00	2026-12-27 08:00	2027-01-09 17:00	2026-12-27 08:00	2027-01-09 17:00	2026-12-27 08:00	2027-01-09 17:00				Y
+%R	10010	100	2006	1000	0	CP_Drtn	TT_Task	DT_FixedDUR2	TK_NotStart	A4100	Pile Caps	0	0	144	144				2027-01-10 08:00	2027-01-30 17:00	2027-01-10 08:00	2027-01-30 17:00	2027-01-10 08:00	2027-01-30 17:00	2027-01-10 08:00	2027-01-30 17:00				Y
+%R	10011	100	2006	1000	0	CP_Drtn	TT_Task	DT_FixedDUR2	TK_NotStart	A4110	Precast Deck Beams	312	312	192	192				2027-01-03 08:00	2027-01-30 17:00	2026-11-18 08:00	2026-12-15 17:00	2026-11-18 08:00	2026-12-15 17:00	2026-11-18 08:00	2026-12-15 17:00				N
+%R	10012	100	2006	1000	0	CP_Drtn	TT_Task	DT_FixedDUR2	TK_NotStart	A4120	Deck Slab In-situ Concrete	0	0	160	160				2027-01-31 08:00	2027-02-22 17:00	2027-01-31 08:00	2027-02-22 17:00	2027-01-31 08:00	2027-02-22 17:00	2027-01-31 08:00	2027-02-22 17:00				Y
+%R	10013	100	2006	1000	0	CP_Drtn	TT_Task	DT_FixedDUR2	TK_NotStart	A4130	Fenders & Bollards	0	0	80	80				2027-02-11 08:00	2027-02-22 17:00	2027-02-11 08:00	2027-02-22 17:00	2027-02-11 08:00	2027-02-22 17:00	2027-02-11 08:00	2027-02-22 17:00				Y
+%R	10014	100	2007	1000	0	CP_Drtn	TT_Task	DT_FixedDUR2	TK_NotStart	A5000	Testing & Commissioning	0	0	64	64				2027-02-23 08:00	2027-03-03 17:00	2027-02-23 08:00	2027-03-03 17:00	2027-02-23 08:00	2027-03-03 17:00	2027-02-23 08:00	2027-03-03 17:00				Y
+%R	10015	100	2007	1000	0	CP_Drtn	TT_FinMile	DT_FixedDUR2	TK_NotStart	A5010	Berth Handover	0	0	0	0	2027-04-29 17:00			2027-03-03 17:00	2027-03-03 17:00	2027-03-03 17:00	2027-03-03 17:00	2027-03-03 17:00	2027-03-03 17:00	2027-03-03 17:00	2027-03-03 17:00	CS_MEOB			Y
+%T	TASKPRED
+%F	task_pred_id	task_id	pred_task_id	proj_id	pred_proj_id	pred_type	lag_hr_cnt
+%R	50001	10003	10001	100	100	PR_FS	0
+%R	50002	10002	10001	100	100	PR_SS	0
+%R	50003	10004	10003	100	100	PR_FS	0
+%R	50004	10005	10004	100	100	PR_FS	0
+%R	50005	10006	10004	100	100	PR_SS	80
+%R	50006	10007	10005	100	100	PR_FS	0
+%R	50007	10008	10006	100	100	PR_SS	120
+%R	50008	10008	10007	100	100	PR_FS	0
+%R	50009	10008	10006	100	100	PR_FF	40
+%R	50010	10009	10008	100	100	PR_SS	48
+%R	50011	10009	10008	100	100	PR_FF	16
+%R	50012	10010	10009	100	100	PR_FS	0
+%R	50013	10011	10005	100	100	PR_FS	40
+%R	50014	10012	10010	100	100	PR_FS	0
+%R	50015	10012	10011	100	100	PR_FS	0
+%R	50016	10013	10012	100	100	PR_SS	80
+%R	50017	10014	10012	100	100	PR_FS	0
+%R	50018	10014	10013	100	100	PR_FS	0
+%R	50019	10015	10014	100	100	PR_FS	0
+%R	50020	10002	10015	100	100	PR_FF	0
+%T	TASKRSRC
+%F	taskrsrc_id	task_id	proj_id	rsrc_id	remain_qty	target_qty	act_reg_qty	cost_per_qty	target_cost	act_reg_cost	remain_cost	rsrc_type
+%R	60001	10003	100	3001	0	80	86	45	3600	3870	0	RT_Labor
+%R	60002	10004	100	3001	64	480	449	45	21600	20205	2880	RT_Labor
+%R	60003	10006	100	3005	298	850	597	1150	977500	686550	342700	RT_Mat
+%R	60004	10007	100	3003	32	32	0	210	6720	0	6720	RT_Equip
+%R	60005	10008	100	3002	576	576	0	120	69120	0	69120	RT_Labor
+%R	60006	10008	100	3003	288	288	0	210	60480	0	60480	RT_Equip
+%R	60007	10009	100	3004	192	192	0	80	15360	0	15360	RT_Labor
+%R	60008	10010	100	3004	432	432	0	80	34560	0	34560	RT_Labor
+%R	60009	10011	100	3003	192	192	0	210	40320	0	40320	RT_Equip
+%R	60010	10012	100	3004	480	480	0	80	38400	0	38400	RT_Labor
+%R	60011	10013	100	3004	80	80	0	80	6400	0	6400	RT_Labor
+%R	60012	10014	100	3001	64	64	0	45	2880	0	2880	RT_Labor
+%R	60013	10002	100	3001	928	1280	380	45	57600	17100	41760	RT_Labor
+%T	ACTVTYPE
+%F	actv_code_type_id	actv_short_len	seq_num	actv_code_type	proj_id	actv_code_type_scope
+%R	7001	20	0	Responsibility	100	AS_Project
+%R	7002	20	10	Area	100	AS_Project
+%T	ACTVCODE
+%F	actv_code_id	parent_actv_code_id	actv_code_type_id	actv_code_name	short_name	seq_num	color
+%R	8001		7001	Engineering Dept.	ENG	0	5209282
+%R	8002		7001	Procurement	PRC	10	11565769
+%R	8003		7001	Civil / Marine Works	CIV	20	3120227
+%R	8004		7001	Project Management	PM	30	8947848
+%R	8005		7002	Offices / Design	OFF	0	
+%R	8006		7002	Fabrication Yard	YARD	10	
+%R	8007		7002	Berth Line	BERTH	20	
+%T	TASKACTV
+%F	task_id	actv_code_type_id	actv_code_id	proj_id
+%R	10001	7001	8004	100
+%R	10001	7002	8005	100
+%R	10002	7001	8004	100
+%R	10002	7002	8005	100
+%R	10003	7001	8001	100
+%R	10003	7002	8005	100
+%R	10004	7001	8001	100
+%R	10004	7002	8005	100
+%R	10005	7001	8001	100
+%R	10005	7002	8005	100
+%R	10006	7001	8002	100
+%R	10006	7002	8006	100
+%R	10007	7001	8002	100
+%R	10007	7002	8006	100
+%R	10008	7001	8003	100
+%R	10008	7002	8007	100
+%R	10009	7001	8003	100
+%R	10009	7002	8007	100
+%R	10010	7001	8003	100
+%R	10010	7002	8007	100
+%R	10011	7001	8003	100
+%R	10011	7002	8006	100
+%R	10012	7001	8003	100
+%R	10012	7002	8007	100
+%R	10013	7001	8003	100
+%R	10013	7002	8007	100
+%R	10014	7001	8001	100
+%R	10014	7002	8007	100
+%R	10015	7001	8004	100
+%R	10015	7002	8007	100
+%T	UDFTYPE
+%F	udf_type_id	table_name	udf_type_name	udf_type_label	logical_data_type
+%R	9001	TASK	user_field_9001	Subcontractor	FT_TEXT
+%R	9002	TASK	user_field_9002	Quantity	FT_FLOAT_2_DECIMALS
+%T	UDFVALUE
+%F	udf_type_id	fk_id	proj_id	udf_date	udf_number	udf_text
+%R	9001	10004	100			Design consultant
+%R	9001	10008	100			Gulf Piling Co.
+%R	9002	10008	100		96	
+%R	9001	10012	100			In-house
+%R	9002	10012	100		1450	
+%T	TASKPROC
+%F	proc_id	task_id	proj_id	seq_num	proc_name	complete_flag	proc_wt	complete_pct
+%R	70001	10008	100	0	Set up piling gate & template	N	10	0
+%R	70002	10008	100	10	Pitch and drive piles	N	70	0
+%R	70003	10008	100	20	Dynamic pile testing	N	20	0
+%T	ACCOUNT
+%F	acct_id	parent_acct_id	acct_seq_num	acct_name	acct_short_name
+%R	5001		0	Direct Costs	100
+%R	5002	5001	10	Plant & Marine Spread	110
+%R	5003		20	Indirect Costs	200
+%T	PROJCOST
+%F	cost_item_id	acct_id	proj_id	task_id	cost_name	target_cost	act_cost	remain_cost	cost_load_type
+%R	80001	5002	100	10007	Barge transport of piling rig	18000	0	18000	CL_Uniform
+%R	80002	5003	100	10004	Third-party design check	6500	4000	2500	CL_Uniform
+%E
