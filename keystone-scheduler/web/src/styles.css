@@ -226,3 +226,11 @@ body.zooming, body.zooming * { cursor: ew-resize !important; user-select: none; 
 svg.dragging { cursor: grabbing; }
 .zoom { display: flex; align-items: center; gap: 2px; }
 .zoom .btn { padding: 4px 8px; }
+
+/* ---------- driving logic (Relationships tab) ---------- */
+.why { background: #eef4fb; border: 1px solid #d3e2f3; border-radius: 4px; padding: 5px 10px; margin-bottom: 8px; }
+.drv { display: inline-block; background: #e8790e; color: #fff; border-radius: 9px; padding: 0 8px; font-size: 11px; font-weight: 600; }
+.btn.goto { background: #e8790e; border-color: #e8790e; color: #fff; padding: 1px 6px; font-size: 11px; }
+.btn.goto:hover { background: #cf6a08; }
+tr.driving-row td { background: #fff7ee; }
+.cols2.logic > div { overflow-x: auto; min-width: 0; }

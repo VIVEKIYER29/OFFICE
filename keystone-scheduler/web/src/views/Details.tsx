@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { onDurationChanged, onUnitsChanged, percentComplete, stepsPercent, type Activity, type Assignment, type Calendar, type Project, type RelType, type Resource } from '@keystone/engine';
+import { onDurationChanged, onUnitsChanged, percentComplete, stepsPercent, whyItSitsHere, type Activity, type Assignment, type Calendar, type Project, type RelType, type Resource } from '@keystone/engine';
 import { CONSTRAINTS, TYPES, dateOnly, fmtDate, joinDT, money, round, timeOnly, toDays, uid } from '../util';
 
 type Tab = 'general' | 'status' | 'relationships' | 'resources' | 'expenses' | 'steps' | 'codes' | 'udfs' | 'notes';
@@ -192,37 +192,60 @@ function RelationshipsPanel({ a, p, setProject, hpd, onSelect }: PanelProps) {
       setProject((pp) => ({ ...pp, relationships: [...pp.relationships, { id: uid(), predId, succId, type: add.type, lag: Number(add.lag || 0) * q.hpd }] }));
       setAdd(null);
     };
+    const status = (x?: Activity) => (!x ? '' : x.status === 'NotStarted' ? 'Not Started' : x.status === 'InProgress' ? 'In Progress' : 'Completed');
+    const copyList = (list: typeof preds, side: 'pred' | 'succ') => {
+      const rows = list.map((r) => {
+        const o = byId.get(side === 'pred' ? r.predId : r.succId);
+        return [o?.code, o?.name, r.type, round(r.lag / q.hpd), r.driving ? 'Driving' : '', r.relFreeFloat == null ? '' : toDays(r.relFreeFloat, q.hpd), fmtDate(o?.start), fmtDate(o?.finish), toDays(o?.totalFloat, q.hpd), status(o)].join('\t');
+      });
+      const text = ['Activity ID\tActivity Name\tType\tLag\tDriving\tRel. float\tStart\tFinish\tTotal Float\tStatus', ...rows].join('\n');
+      navigator.clipboard?.writeText(text).catch(() => undefined);
+    };
     const table = (list: typeof preds, side: 'pred' | 'succ') => (
       <div>
         <div className="inline" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
-          <b>{side === 'pred' ? 'Predecessors' : 'Successors'}</b>
-          <button className="btn" onClick={() => setAdd({ side, other: '', type: 'FS', lag: '0' })}>+ Assign</button>
+          <b>
+            {side === 'pred' ? 'Predecessors' : 'Successors'}{' '}
+            <span className="muted" style={{ fontWeight: 400 }}>
+              {list.length} ({list.filter((r) => r.driving).length} {side === 'pred' ? 'driving' : 'driven by this activity'})
+            </span>
+          </b>
+          <span className="inline">
+            <button className="btn" disabled={!list.length} onClick={() => copyList(list, side)} title="Copy this list (paste into Excel)">Copy list</button>
+            <button className="btn" onClick={() => setAdd({ side, other: '', type: 'FS', lag: '0' })}>+ Assign</button>
+          </span>
         </div>
         <table className="dt">
           <thead>
-            <tr><th>Activity ID</th><th>Activity Name</th><th>Type</th><th className="num">Lag (d)</th><th>Driving</th><th className="num">Rel. FF (d)</th><th /></tr>
+            <tr><th /><th>Activity ID</th><th>Activity Name</th><th>Type</th><th className="num">Lag (d)</th><th>Driving</th><th className="num">Rel. float (d)</th><th>Start</th><th>Finish</th><th className="num">Total Float</th><th>Status</th><th /></tr>
           </thead>
           <tbody>
             {list.map((r) => {
               const o = byId.get(side === 'pred' ? r.predId : r.succId);
               return (
-                <tr key={r.id}>
+                <tr key={r.id} className={r.driving ? 'driving-row' : undefined}>
+                  <td style={{ width: 52 }}><button className="btn goto" onClick={() => o && props.onSelect(o.id)} title={`Go to ${o?.code}`}>Go To</button></td>
                   <td><a href="#" onClick={(e) => (e.preventDefault(), o && props.onSelect(o.id))}>{o?.code}</a></td>
                   <td>{o?.name}</td>
-                  <td>
-                    <select className="in" value={r.type} onChange={(e) => edit(r.id, { type: e.target.value as RelType })}>
+                  <td style={{ width: 62 }}>
+                    <select className="in" style={{ minWidth: 56 }} value={r.type} onChange={(e) => edit(r.id, { type: e.target.value as RelType })}>
                       {['FS', 'SS', 'FF', 'SF'].map((t) => <option key={t}>{t}</option>)}
                     </select>
                   </td>
                   <td className="num" style={{ width: 80 }}><input className="in" type="number" step="0.5" defaultValue={round(r.lag / q.hpd)} onBlur={(e) => edit(r.id, { lag: Number(e.target.value) * q.hpd })} /></td>
-                  <td>{r.driving ? '✔' : ''}</td>
+                  <td>{r.driving ? <span className="drv">Driving</span> : ''}</td>
                   <td className="num">{r.relFreeFloat == null ? '' : toDays(r.relFreeFloat, q.hpd)}</td>
+                  <td>{fmtDate(o?.start)}{o?.actualStart ? ' A' : ''}</td>
+                  <td>{fmtDate(o?.finish)}{o?.actualFinish ? ' A' : ''}</td>
+                  <td className={'num' + ((o?.totalFloat ?? 0) < 0 ? ' neg' : '')}>{toDays(o?.totalFloat, q.hpd)}</td>
+                  <td>{status(o)}</td>
                   <td><button className="btn danger" onClick={() => remove(r.id)}>✕</button></td>
                 </tr>
               );
             })}
             {add?.side === side && (
               <tr>
+                <td />
                 <td colSpan={2}>
                   <select className="in" autoFocus value={add.other} onChange={(e) => setAdd({ ...add, other: e.target.value })}>
                     <option value="">Select activity…</option>
@@ -235,7 +258,7 @@ function RelationshipsPanel({ a, p, setProject, hpd, onSelect }: PanelProps) {
                   </select>
                 </td>
                 <td><input className="in" type="number" step="0.5" value={add.lag} onChange={(e) => setAdd({ ...add, lag: e.target.value })} /></td>
-                <td colSpan={3}>
+                <td colSpan={7}>
                   <button className="btn primary" onClick={commit}>Add</button> <button className="btn" onClick={() => setAdd(null)}>Cancel</button>
                 </td>
               </tr>
@@ -244,7 +267,12 @@ function RelationshipsPanel({ a, p, setProject, hpd, onSelect }: PanelProps) {
         </table>
       </div>
     );
-    return <div className="cols2">{table(preds, 'pred')}{table(succs, 'succ')}</div>;
+    return (
+      <>
+        <div className="why"><b>Why it sits here:</b> {whyItSitsHere(p, a.id, q.hpd)}</div>
+        <div className="cols2 logic">{table(preds, 'pred')}{table(succs, 'succ')}</div>
+      </>
+    );
   }
 
 function ResourcesPanel({ a, p, setProject, resources }: PanelProps) {

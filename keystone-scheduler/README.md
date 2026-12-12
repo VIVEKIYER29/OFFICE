@@ -107,6 +107,10 @@ TCPI, VAC, BEI. With no baseline assigned, the current project acts as its own b
 - **Undo / Redo**: Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) and toolbar buttons, up to 200 steps, covering cell edits, bar drags, links, details-panel changes, adds/deletes, dictionaries and the results of F9 / levelling / Update Progress. Layout and filter changes are not undone (as in P6). Inside a text box Ctrl+Z undoes typing as usual.
 - **WBS roll-ups**: every WBS band (and code / field group) summarises everything below it: earliest start, latest finish, durations as the working-day span on the project calendar, summed costs, units, expenses and earned value, cost-weighted % complete, SPI/CPI and Units/Cost % from the totals, smallest float, baseline dates and variances from the group's own span, and formula columns evaluated on the totals.
 
+**Driving logic navigation**
+- Toolbar: **◀ Driving pred** / **Driving succ ▶** (Alt+← / Alt+→) jump to the activity that drives / is driven by the selected one; **◀ Back / Fwd ▶** retrace your steps; **Trace ▾** shows only the driving path back to its start or forward to its finish (✕ clears it).
+- Relationships tab: "Why it sits here" explanation, Driving badges, relationship float, start / finish / total float / status of each predecessor and successor, **Go To** buttons and **Copy list**.
+
 **Project data**
 - Activity codes (hierarchical values, colours), user defined fields (text, number, cost, date, indicator, formula), activity steps with weights driving physical %, expenses with cost accounts, duration types (Fixed Duration & Units, Fixed Duration & Units/Time, Fixed Units, Fixed Units/Time), levelling priority.
 - XER import/export now includes ACTVTYPE/ACTVCODE/TASKACTV, UDFTYPE/UDFVALUE, TASKPROC (steps), PROJCOST (expenses) and ACCOUNT.

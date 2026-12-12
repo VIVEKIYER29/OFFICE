@@ -9,6 +9,9 @@ import {
   getEditor,
   schedule,
   summarizeField,
+  drivingPredecessors,
+  drivingSuccessors,
+  traceDriving,
   type Editor,
   type RelType,
   fieldValue,
@@ -83,6 +86,11 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
   const wheelTimer = useRef<number>();
   const [paneW, setPaneW] = useState(0);
   const [search, setSearch] = useState('');
+  /** driving-path trace: only these activities are shown while it is on */
+  const [trace, setTrace] = useState<{ ids: Set<string>; label: string } | null>(null);
+  const navBack = useRef<string[]>([]);
+  const navFwd = useRef<string[]>([]);
+  const pendingReveal = useRef<string | null>(null);
   const [dialog, setDialog] = useState<DialogKind>(null);
   const [menu, setMenu] = useState<string | null>(null);
   const [log, setLog] = useState<LogEntry[]>([]);
@@ -201,6 +209,7 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
     const allFilters = [...BUILTIN_FILTERS, ...(project.filters || [])];
     const active = layout.filterIds.map((id) => allFilters.find((f) => f.id === id)).filter((f): f is NonNullable<typeof f> => !!f);
     let acts = applyFilters(project.activities, active, layout.filterMatch, ctx);
+    if (trace) acts = project.activities.filter((a) => trace.ids.has(a.id));
     const q = search.trim().toLowerCase();
     if (q) acts = acts.filter((a) => a.code.toLowerCase().includes(q) || a.name.toLowerCase().includes(q));
     acts = layout.sort.length
@@ -277,7 +286,7 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
       if (!collapsed.has(id)) g.acts.forEach((a) => out.push({ kind: 'act', act: a, depth: 1 }));
     }
     return out;
-  }, [project, ctx, layout, collapsed, search]);
+  }, [project, ctx, layout, collapsed, search, trace]);
 
   // ---------- timescale range: project dates + padding, extended without limit as you scroll ----------
   const [extend, setExtend] = useState({ left: 0, right: 0 }); // extra days added at each end
@@ -405,6 +414,10 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
         e.preventDefault();
         return redo();
       }
+      if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        e.preventDefault();
+        return goDriving(e.key === 'ArrowLeft' ? 'pred' : 'succ');
+      }
       if (e.key === 'Insert') return addActivity();
       if (e.key === 'Delete') return del();
       if (!cell || !project) return;
@@ -500,6 +513,77 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
       setLayout({ sort: !cur ? [{ key, dir: 'asc' }] : cur.dir === 'asc' ? [{ key, dir: 'desc' }] : [] });
     }
   };
+
+  // ---------- driving logic navigation (Back / Fwd / Driving pred / Driving succ / Trace) ----------
+  const selActId = sel?.kind === 'act' ? sel.id : null;
+  const goTo = (id: string, record = true) => {
+    const p = latest.current;
+    if (!p || !p.activities.some((a) => a.id === id)) return;
+    if (record && selActId && selActId !== id) {
+      navBack.current.push(selActId);
+      navFwd.current = [];
+    }
+    setSel({ kind: 'act', id });
+    setCell((c) => ({ id, k: c?.k ?? 'code' }));
+    pendingReveal.current = id;
+    if (!rows.some((r) => r.kind === 'act' && r.act.id === id)) setCollapsed(new Set());
+  };
+  const goBack = () => {
+    const id = navBack.current.pop();
+    if (!id) return;
+    if (selActId) navFwd.current.push(selActId);
+    goTo(id, false);
+  };
+  const goFwd = () => {
+    const id = navFwd.current.pop();
+    if (!id) return;
+    if (selActId) navBack.current.push(selActId);
+    goTo(id, false);
+  };
+  const goDriving = (side: 'pred' | 'succ') => {
+    const p = latest.current;
+    if (!p || !selActId) return notify('Select an activity first.', true);
+    const a = p.activities.find((x) => x.id === selActId);
+    const list = side === 'pred' ? drivingPredecessors(p, selActId) : drivingSuccessors(p, selActId);
+    const ids = list.map((r) => (side === 'pred' ? r.predId : r.succId));
+    if (!ids.length) return notify(`${a?.code} has no driving ${side === 'pred' ? 'predecessor' : 'successor'}${side === 'pred' ? '' : ' (it does not drive any activity)'}.`, true);
+    goTo(ids[0]);
+    if (ids.length > 1) {
+      const codes = ids.map((id) => p.activities.find((x) => x.id === id)?.code).join(', ');
+      notify(`${ids.length} driving ${side === 'pred' ? 'predecessors' : 'successors'}: ${codes}. Showing the first; see the Relationships tab for all.`);
+    }
+  };
+  const startTrace = (dir: 'back' | 'forward') => {
+    const p = latest.current;
+    if (!p || !selActId) return notify('Select an activity first.', true);
+    const ids = traceDriving(p, selActId, dir);
+    const code = p.activities.find((x) => x.id === selActId)?.code;
+    setTrace({ ids: new Set(ids), label: `${dir === 'back' ? 'Driving path back from' : 'Driving path forward from'} ${code} (${ids.length})` });
+    pendingReveal.current = selActId;
+  };
+  // after navigation: scroll the row into view and bring its bar into the Gantt window
+  useEffect(() => {
+    const id = pendingReveal.current;
+    if (!id) return;
+    const ri = rows.findIndex((r) => r.kind === 'act' && r.act.id === id);
+    if (ri < 0) {
+      if (trace || search || layout.filterIds.length) notify('That activity is hidden by the current filter, search or trace.', true);
+      pendingReveal.current = null;
+      return;
+    }
+    pendingReveal.current = null;
+    const l = leftRef.current;
+    if (l) {
+      const top = ri * ROW;
+      if (top < l.scrollTop || top + ROW > l.scrollTop + l.clientHeight - HDR - 14) l.scrollTop = Math.max(0, top - (l.clientHeight - HDR) / 2);
+    }
+    const r = rightRef.current;
+    const a = (rows[ri] as Extract<Row, { kind: 'act' }>).act;
+    if (r && a.start) {
+      const x = ((toMin(a.start) - range.from) / 1440) * (ppdLive ?? layout.pixelsPerDay);
+      if (x < r.scrollLeft || x > r.scrollLeft + r.clientWidth - 80) r.scrollLeft = Math.max(0, x - 120);
+    }
+  });
 
   // ---------- in-place editing (engine rules) + automatic rescheduling ----------
   const reschedule = (p: Project, key: string): Project => {
@@ -778,6 +862,25 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
           ]}
         />
         <button className={'btn' + (activeFilters ? ' on' : '')} onClick={() => setDialog('filters')}>Filters{activeFilters ? ` (${activeFilters})` : ''}</button>
+        <div className="sep" />
+        <button className="btn" onClick={goBack} disabled={!navBack.current.length} title="Back to the previous activity">◀ Back</button>
+        <button className="btn" onClick={goFwd} disabled={!navFwd.current.length} title="Forward">Fwd ▶</button>
+        <button className="btn" onClick={() => goDriving('pred')} disabled={!selActId} title="Go to the driving predecessor (Alt+←)">◀ Driving pred</button>
+        <button className="btn" onClick={() => goDriving('succ')} disabled={!selActId} title="Go to the driving successor (Alt+→)">Driving succ ▶</button>
+        <MenuBtn
+          id="trace"
+          label="Trace"
+          items={[
+            ['Trace driving path back (to start)', () => startTrace('back')],
+            ['Trace driving path forward (to finish)', () => startTrace('forward')],
+            ...(trace ? (['-', ['Clear trace', () => setTrace(null)]] as ('-' | [string, () => void])[]) : []),
+          ]}
+        />
+        {trace && (
+          <button className="btn on" onClick={() => setTrace(null)} title="Show all activities again">
+            {trace.label} ✕
+          </button>
+        )}
         <MenuBtn
           id="project"
           label="Project"
@@ -970,7 +1073,7 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
           resources={props.resources}
           updateAct={(patch) => updateAct(selectedAct.id, patch)}
           setProject={setProject}
-          onSelect={(id) => setSel({ kind: 'act', id })}
+          onSelect={(id) => goTo(id)}
         />
       )}
 
