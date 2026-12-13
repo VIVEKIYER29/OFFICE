@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Project xmlns="http://schemas.microsoft.com/project">
+  <Name>Fender replacement.xml</Name><Title>Fender replacement</Title><StartDate>2027-03-01T08:00:00</StartDate><FinishDate>2027-03-12T17:00:00</FinishDate>
+  <MinutesPerDay>480</MinutesPerDay><MinutesPerWeek>2400</MinutesPerWeek>
+  <Tasks>
+    <Task><UID>0</UID><ID>0</ID><Name>Fender replacement</Name><OutlineNumber>0</OutlineNumber><Summary>1</Summary></Task>
+    <Task><UID>1</UID><ID>1</ID><Name>Marine works</Name><WBS>1</WBS><OutlineNumber>1</OutlineNumber><Summary>1</Summary><Start>2027-03-01T08:00:00</Start><Finish>2027-03-12T17:00:00</Finish></Task>
+    <Task><UID>2</UID><ID>2</ID><Name>Remove old fenders</Name><WBS>1.1</WBS><OutlineNumber>1.1</OutlineNumber><Summary>0</Summary><Milestone>0</Milestone>
+      <Start>2027-03-01T08:00:00</Start><Finish>2027-03-05T17:00:00</Finish><Duration>PT40H0M0S</Duration></Task>
+    <Task><UID>3</UID><ID>3</ID><Name>Install new fenders</Name><WBS>1.2</WBS><OutlineNumber>1.2</OutlineNumber><Summary>0</Summary><Milestone>0</Milestone>
+      <Start>2027-03-08T08:00:00</Start><Finish>2027-03-12T17:00:00</Finish><Duration>PT40H0M0S</Duration>
+      <PredecessorLink><PredecessorUID>2</PredecessorUID><Type>1</Type><LinkLag>0</LinkLag></PredecessorLink></Task>
+    <Task><UID>4</UID><ID>4</ID><Name>Handover</Name><WBS>1.3</WBS><OutlineNumber>1.3</OutlineNumber><Summary>0</Summary><Milestone>1</Milestone>
+      <Start>2027-03-12T17:00:00</Start><Finish>2027-03-12T17:00:00</Finish><Duration>PT0H0M0S</Duration>
+      <PredecessorLink><PredecessorUID>3</PredecessorUID><Type>1</Type><LinkLag>4800</LinkLag></PredecessorLink></Task>
+  </Tasks>
+</Project>

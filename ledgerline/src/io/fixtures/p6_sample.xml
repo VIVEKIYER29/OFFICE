@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<APIBusinessObjects xmlns="http://xmlns.oracle.com/Primavera/P6/V23.12/API/BusinessObjects">
+  <Calendar><ObjectId>11</ObjectId><Name>Gulf 6-day</Name><HoursPerDay>8</HoursPerDay><HoursPerWeek>48</HoursPerWeek></Calendar>
+  <Project>
+    <ObjectId>900</ObjectId><Id>QW-01</Id><Name>Quay wall</Name><PlannedStartDate>2027-02-01T08:00:00</PlannedStartDate>
+    <ScheduledFinishDate>2027-02-20T17:00:00</ScheduledFinishDate><ActivityDefaultCalendarObjectId>11</ActivityDefaultCalendarObjectId>
+    <WBS><ObjectId>1</ObjectId><Code>QW</Code><Name>Quay wall</Name><ParentObjectId></ParentObjectId></WBS>
+    <WBS><ObjectId>2</ObjectId><Code>PIL</Code><Name>Piling</Name><ParentObjectId>1</ParentObjectId></WBS>
+    <Activity><ObjectId>501</ObjectId><Id>Q100</Id><Name>Start</Name><Type>Start Milestone</Type><PlannedDuration>0</PlannedDuration>
+      <StartDate>2027-02-01T08:00:00</StartDate><FinishDate>2027-02-01T08:00:00</FinishDate><WBSObjectId>1</WBSObjectId></Activity>
+    <Activity><ObjectId>502</ObjectId><Id>Q110</Id><Name>Drive piles</Name><Type>Task Dependent</Type><PlannedDuration>96</PlannedDuration>
+      <StartDate>2027-02-01T08:00:00</StartDate><FinishDate>2027-02-13T17:00:00</FinishDate><WBSObjectId>2</WBSObjectId><CalendarObjectId>11</CalendarObjectId></Activity>
+    <Activity><ObjectId>503</ObjectId><Id>Q120</Id><Name>Cap beam</Name><Type>Task Dependent</Type><PlannedDuration>48</PlannedDuration>
+      <StartDate>2027-02-14T08:00:00</StartDate><FinishDate>2027-02-20T17:00:00</FinishDate><WBSObjectId>1</WBSObjectId><CalendarObjectId>11</CalendarObjectId></Activity>
+    <Relationship><PredecessorActivityObjectId>501</PredecessorActivityObjectId><SuccessorActivityObjectId>502</SuccessorActivityObjectId><Type>Finish to Start</Type><Lag>0</Lag></Relationship>
+    <Relationship><PredecessorActivityObjectId>502</PredecessorActivityObjectId><SuccessorActivityObjectId>503</SuccessorActivityObjectId><Type>Start to Start</Type><Lag>48</Lag></Relationship>
+  </Project>
+</APIBusinessObjects>
