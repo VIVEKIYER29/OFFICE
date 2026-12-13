@@ -12,6 +12,11 @@ import {
   drivingPredecessors,
   drivingSuccessors,
   traceDriving,
+  demoteActivity,
+  demoteWbs,
+  moveWbs,
+  promoteActivity,
+  promoteWbs,
   type Editor,
   type RelType,
   fieldValue,
@@ -414,6 +419,10 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
         e.preventDefault();
         return redo();
       }
+      if (e.altKey && e.shiftKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+        e.preventDefault();
+        return levelMove(({ ArrowLeft: 'promote', ArrowRight: 'demote', ArrowUp: 'up', ArrowDown: 'down' } as const)[e.key as 'ArrowLeft']);
+      }
       if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
         e.preventDefault();
         return goDriving(e.key === 'ArrowLeft' ? 'pred' : 'succ');
@@ -511,6 +520,31 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
       setLayout({ sort: cur ? layout.sort.map((s) => (s.key === key ? { ...s, dir: s.dir === 'asc' ? 'desc' : 'asc' } : s)) : [...layout.sort, { key, dir: 'asc' }] });
     } else {
       setLayout({ sort: !cur ? [{ key, dir: 'asc' }] : cur.dir === 'asc' ? [{ key, dir: 'desc' }] : [] });
+    }
+  };
+
+  // ---------- change the level of a WBS element or activity (Promote / Demote / Move Up / Down) ----------
+  const levelMove = (op: 'promote' | 'demote' | 'up' | 'down') => {
+    const p = latest.current;
+    if (!p || !sel) return notify('Select a WBS row or an activity first.', true);
+    try {
+      let next: Project;
+      if (sel.kind === 'group') {
+        if (!p.wbs.some((w) => w.id === sel.id)) return notify('Levels can be changed on WBS rows. Group by WBS (Layout ▾ → Group and Sort).', true);
+        next = op === 'promote' ? promoteWbs(p, sel.id) : op === 'demote' ? demoteWbs(p, sel.id) : moveWbs(p, sel.id, op);
+        const parent = next.wbs.find((w) => w.id === sel.id)?.parentId;
+        if (parent && collapsed.has(parent)) setCollapsed((c) => new Set([...c].filter((x) => x !== parent)));
+      } else {
+        if (op === 'up' || op === 'down') return notify('Activities are ordered by the sort (Layout ▾ → Group and Sort). Move Up / Down applies to WBS rows.', true);
+        next = op === 'promote' ? promoteActivity(p, sel.id) : demoteActivity(p, sel.id);
+        pendingReveal.current = sel.id;
+        const w = next.activities.find((a) => a.id === sel.id)?.wbsId;
+        if (w && collapsed.has(w)) setCollapsed((c) => new Set([...c].filter((x) => x !== w)));
+      }
+      setProject(() => next);
+      if (layout.groupBy !== 'wbs') notify('Done. Group by WBS to see the new level.');
+    } catch (e) {
+      notify((e as Error).message, true);
     }
   };
 
@@ -882,6 +916,12 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
         <button className="btn" onClick={addActivity}>+ Activity<span className="kbd">Ins</span></button>
         <button className="btn" onClick={addWbs}>+ WBS</button>
         <button className="btn danger" disabled={!sel} onClick={del}>Delete</button>
+        <span className="lvl" title="Change the level of the selected WBS element or activity">
+          <button className="btn" disabled={!sel} onClick={() => levelMove('promote')} title="Promote: move up one level, e.g. level 2 → 1 (Alt+Shift+←)">⇤</button>
+          <button className="btn" disabled={!sel} onClick={() => levelMove('demote')} title="Demote: move down one level, e.g. level 1 → 2, under the WBS above (Alt+Shift+→)">⇥</button>
+          <button className="btn" disabled={sel?.kind !== 'group'} onClick={() => levelMove('up')} title="Move the WBS element up within its level (Alt+Shift+↑)">▲</button>
+          <button className="btn" disabled={sel?.kind !== 'group'} onClick={() => levelMove('down')} title="Move the WBS element down within its level (Alt+Shift+↓)">▼</button>
+        </span>
         <div className="sep" />
         <MenuBtn
           id="view"

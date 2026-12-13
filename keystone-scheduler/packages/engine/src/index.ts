@@ -15,3 +15,4 @@ export * from './compare';
 export * from './edit';
 export * from './rollup';
 export * from './logic';
+export * from './wbs';

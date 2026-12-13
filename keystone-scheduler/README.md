@@ -115,6 +115,12 @@ TCPI, VAC, BEI. With no baseline assigned, the current project acts as its own b
 - **View ▾** shows any combination of the Activity Table, the Gantt Chart and the Activity Details panel (presets: Table + Gantt + Details, Table + Gantt, Table + Details, Gantt + Details, Table only, Gantt only). The choice is saved with the layout.
 - **Scroll Gantt to selected activity** (View ▾, on by default): clicking an activity in the table brings its bar into the Gantt window.
 
+**Changing levels (WBS and activities)**
+- Toolbar ⇤ / ⇥ / ▲ / ▼ (or Alt+Shift+← → ↑ ↓) on the selected row:
+  - WBS: **Promote** (level 2 → 1, placed right after its old parent), **Demote** (level 1 → 2, under the WBS element above it), **Move up / down** within the level. Sub-WBS and activities move with it and roll-ups follow.
+  - Activity: **Promote** moves it to the parent WBS (level 1 → project level), **Demote** moves it into the first WBS element one level below.
+- WBS codes are kept as typed; all changes can be undone with Ctrl+Z.
+
 **Project data**
 - Activity codes (hierarchical values, colours), user defined fields (text, number, cost, date, indicator, formula), activity steps with weights driving physical %, expenses with cost accounts, duration types (Fixed Duration & Units, Fixed Duration & Units/Time, Fixed Units, Fixed Units/Time), levelling priority.
 - XER import/export now includes ACTVTYPE/ACTVCODE/TASKACTV, UDFTYPE/UDFVALUE, TASKPROC (steps), PROJCOST (expenses) and ACCOUNT.

@@ -236,3 +236,5 @@ tr.driving-row td { background: #fff7ee; }
 .cols2.logic > div { overflow-x: auto; min-width: 0; }
 .pane-left.full { flex: 1; }
 .pane-left.full::-webkit-scrollbar { width: 12px; }
+.lvl { display: inline-flex; gap: 2px; }
+.lvl .btn { padding: 4px 8px; }
