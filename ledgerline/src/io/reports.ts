@@ -3,6 +3,7 @@ import { control, ipcs, subcontractCalc, variationValue } from "../engine/commer
 import { addDays, cashflow, type Timeline } from "../engine/schedule";
 import { RES_TYPES, type Item, type Project } from "../engine/types";
 import type { Sheet } from "./excel";
+import { icv, ICV_LABEL } from "../engine/icv";
 
 type Ctx = { p: Project; c: Calc; t: Timeline };
 export interface ReportDef { key: string; name: string; group: string; build(x: Ctx): Sheet }
@@ -113,6 +114,26 @@ export const REPORTS: ReportDef[] = [
       }
       tot.push(rows.length); rows.push(["", "", "TOTAL RESOURCE COST", "", null, null, r(grand, d)]);
       return { name: "Resources", title: `${p.settings.name} — Resource requirement by section`, columns: ["Section", "Code", "Description", "Type", "Total qty", "Rate", "Total cost"], rows, numeric: [false, false, false, false, true, true, true], totalRows: tot };
+    }
+  },
+  {
+    key: "icv", name: "ICV summary (manpower, materials & services)", group: "Tender",
+    build: ({ p, c }) => {
+      const d = p.settings.dec, x = icv(p, c), rows: Sheet["rows"] = [], tot: number[] = [];
+      const pc = (v: number, t: number) => (t ? r((v / t) * 100, 1) : null);
+      rows.push(["MANPOWER", "", null, null, null]);
+      for (const k of ["omani", "expat", ""] as const) rows.push(["", ICV_LABEL[k], r(x.manpower[k].cost, d), pc(x.manpower[k].cost, x.manpowerTotal), x.manpower[k].hours ? r(x.manpower[k].hours, 0) : null]);
+      tot.push(rows.length); rows.push(["", "Total manpower", r(x.manpowerTotal, d), 100, null]);
+      rows.push(["", "Omanisation % (cost)", null, r(x.omanisationCost, 1), null], ["", "Omanisation % (hours)", null, r(x.omanisationHours, 1), null], []);
+      rows.push(["MATERIALS & SERVICES", "", null, null, null]);
+      for (const k of ["sme_mio", "nonsme_mio", "nonsme_import", "foreign", ""] as const) rows.push(["", ICV_LABEL[k], r(x.supply[k].cost, d), pc(x.supply[k].cost, x.supplyTotal), null]);
+      tot.push(rows.length); rows.push(["", "Total materials & services", r(x.supplyTotal, d), 100, null]);
+      rows.push(["", "Local share: SME (MIO) + Non-SME (MIO & Local) %", null, r(x.localSupply, 1), null]);
+      rows.push(["", "Not counted (finance / insurance / bonds)", r(x.excluded, d), null, null], []);
+      rows.push(["BY RESOURCE", "", null, null, null]);
+      for (const b of x.byResource) rows.push([b.res.code, `${b.res.desc} — ${ICV_LABEL[b.cat]}`, r(b.cost, d), null, b.res.type === "Labour" ? r(b.qty, 1) : null]);
+      for (const b of x.prelims) rows.push(["Prelim", `${b.desc} — ${ICV_LABEL[b.cat]}`, r(b.cost, d), null, null]);
+      return { name: "ICV", title: `${p.settings.name} — In-Country Value split`, columns: ["", "Category", `Cost (${p.settings.currency})`, "%", "Hours"], rows, numeric: [false, false, true, true, true], totalRows: tot };
     }
   },
   {

@@ -86,6 +86,12 @@ export function sampleProject(): Project {
     P01: "Earthworks", P02: "Earthworks", M04: "Breakwater", M05: "Breakwater", L04: "Marine works", P05: "Marine works"
   };
   res.forEach((r) => (r.section = SEC[r.code] || ""));
+  // example ICV origins
+  const ICV: Record<string, string> = {
+    L01: "omani", L02: "expat", L03: "expat", L04: "expat", P01: "nonsme_mio", P02: "sme_mio", P03: "nonsme_mio", P04: "sme_mio", P05: "sme_mio",
+    M01: "nonsme_mio", M02: "nonsme_import", M03: "sme_mio", M04: "nonsme_mio", M05: "foreign", S01: "sme_mio", O01: "sme_mio", O02: "excluded"
+  };
+  res.forEach((r) => (r.icv = (ICV[r.code] || "") as any));
   const id = (c: string) => res.find((r) => r.code === c)!.id;
   const gang = newResource({ code: "G01", desc: "Dive team: 3 divers + boat", type: "Labour", section: "Marine works", unit: "hr",
     components: [{ resId: id("L04"), qty: 3 }, { resId: id("P05"), qty: 1 }] });
@@ -132,10 +138,11 @@ export function sampleProject(): Project {
   p.items = items;
   p.prelims = [
     { id: uid(), desc: "Site office, welfare & stores", kind: "time", qty: 9, rate: "", resId: id("O01"), type: "Other" },
-    { id: uid(), desc: "Site management team", kind: "time", qty: 9, rate: 6200, resId: "", type: "Labour" },
-    { id: uid(), desc: "Mobilisation & demobilisation of marine plant", kind: "fixed", qty: 1, rate: 14500, resId: "", type: "Plant" },
+    { id: uid(), desc: "Site management team", kind: "time", qty: 9, rate: 6200, resId: "", type: "Labour", icv: "omani" },
+    { id: uid(), desc: "Mobilisation & demobilisation of marine plant", kind: "fixed", qty: 1, rate: 14500, resId: "", type: "Plant", icv: "nonsme_mio" },
     { id: uid(), desc: "Contractor's All Risks insurance", kind: "fixed", qty: 1, rate: "", resId: id("O02"), type: "Other" },
-    { id: uid(), desc: "Head-office technical support", kind: "value", qty: 1.5, rate: "", resId: "", type: "Other" }
+    { id: uid(), desc: "Head-office technical support", kind: "value", qty: 1.5, rate: "", resId: "", type: "Other", icv: "nonsme_mio" },
+    { id: uid(), desc: "Performance bond & advance payment guarantee charges", kind: "value", qty: 0.6, rate: "", resId: "", type: "Other", icv: "excluded" }
   ];
   // rock armour enquiry with three suppliers
   const lines = [

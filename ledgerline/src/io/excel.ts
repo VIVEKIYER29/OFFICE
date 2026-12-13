@@ -1,4 +1,20 @@
+import { ICV_LABEL } from "../engine/icv";
+import type { IcvCat } from "../engine/types";
 import type ExcelJS from "exceljs";
+/** Read an ICV origin from text such as "Omani", "SME (MIO)", "Non-SME Import", "foreign". */
+export function icvFromText(t: string): IcvCat {
+  const v = t.toLowerCase().replace(/[^a-z]/g, "");
+  if (!v) return "";
+  if (v.startsWith("omani")) return "omani";
+  if (v.startsWith("expat") || v === "foreign national") return "expat";
+  if (v.includes("notcounted") || v.includes("excluded") || v.includes("insurance") || v.includes("bond") || v.includes("finance")) return "excluded";
+  if (v.startsWith("nonsme") && v.includes("import")) return "nonsme_import";
+  if (v.startsWith("nonsme")) return "nonsme_mio";
+  if (v.startsWith("sme")) return "sme_mio";
+  if (v.startsWith("foreign") || v.startsWith("import")) return "foreign";
+  const hit = Object.entries(ICV_LABEL).find(([, l]) => l.toLowerCase().replace(/[^a-z]/g, "") === v);
+  return (hit?.[0] as IcvCat) || "";
+}
 const loadExcel = async () => (await import("exceljs")).default;
 import { num } from "../engine/calc";
 import { newHeading, newItem, newResource, uid } from "../engine/factory";
@@ -98,13 +114,13 @@ export function resourcesFromGrid(g: Grid): { rows: (Resource & { gang?: boolean
   const h = g[hi].map((v) => s(v).toLowerCase());
   const cc = col(h, /^code$/, /code/), cd = col(h, /desc/), ct = col(h, /^type$/, /type|categ/), cu = col(h, /^unit$/, /unit|uom/),
     cr = col(h, /^rate$/, /^(unit )?(rate|price|cost)/, /rate|price|cost/), cy = col(h, /curr/), cn = col(h, /note|remark|source/),
-    cs = col(h, /^section$/, /section|work ?package|discipline|cost ?cent|group/);
+    cs = col(h, /^section$/, /section|work ?package|discipline|cost ?cent|group/), ci = col(h, /^icv/, /origin|nationality|icv/);
   const rows = g.slice(hi + 1).filter((r) => s(r[cd])).map((r) => {
     const rate = cr >= 0 ? s(r[cr]) : "";
     return Object.assign(newResource({
       code: cc >= 0 ? s(r[cc]) : "", desc: s(r[cd]), type: ct >= 0 && s(r[ct]) ? typeOf(s(r[ct])) : "Material",
       unit: cu >= 0 ? s(r[cu]) || "nr" : "nr", rate: num(rate), currency: cy >= 0 ? s(r[cy]).toUpperCase() : "",
-      notes: cn >= 0 ? s(r[cn]) : undefined, section: cs >= 0 ? s(r[cs]) : ""
+      notes: cn >= 0 ? s(r[cn]) : undefined, section: cs >= 0 ? s(r[cs]) : "", icv: ci >= 0 ? icvFromText(s(r[ci])) : undefined
     }), { gang: /gang|composite/i.test(rate), hasSection: cs >= 0 });
   });
   return { rows };
@@ -136,6 +152,7 @@ export function mergeResources(p: Project, sheets: { name: string; grid: Grid }[
       if (!gang && !ex.components.length) { ex.rate = res.rate; ex.currency = res.currency; }
       if (res.notes) ex.notes = res.notes;
       if (hasSection && res.section) ex.section = res.section;
+      if (res.icv !== undefined && res.icv !== "") ex.icv = res.icv;
       updated++;
     } else { p.resources.push(res); added++; }
   }
@@ -163,9 +180,9 @@ export function resourceSheets(p: Project, base: Record<string, { rate: number }
   return [
     {
       name: "Resources",
-      columns: ["Section", "Code", "Description", "Type", "Unit", "Rate", "Currency", `Rate (${p.settings.currency})`, "Notes"],
-      rows: sorted.map((r) => [r.section || "", r.code, r.desc, r.type, r.unit, r.components.length ? "gang" : num(r.rate), r.components.length ? "" : r.currency || p.settings.currency, base[r.id]?.rate ?? 0, r.notes || ""]),
-      numeric: [false, false, false, false, false, true, false, true, false]
+      columns: ["Section", "Code", "Description", "Type", "ICV origin", "Unit", "Rate", "Currency", `Rate (${p.settings.currency})`, "Notes"],
+      rows: sorted.map((r) => [r.section || "", r.code, r.desc, r.type, r.components.length ? "from components" : ICV_LABEL[r.icv || ""], r.unit, r.components.length ? "gang" : num(r.rate), r.components.length ? "" : r.currency || p.settings.currency, base[r.id]?.rate ?? 0, r.notes || ""]),
+      numeric: [false, false, false, false, false, false, true, false, true, false]
     },
     {
       name: "Gang components",

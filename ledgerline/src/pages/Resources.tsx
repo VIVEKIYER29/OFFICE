@@ -3,6 +3,9 @@ import { num } from "../engine/calc";
 import { newResource, sectionsOf } from "../engine/factory";
 import { RES_TYPES, type Resource, type ResType } from "../engine/types";
 import { exportResources, importResources } from "../io/resourceActions";
+import { icvOptions, icvValid, ICV_LABEL, ICV_MANPOWER, ICV_SUPPLY } from "../engine/icv";
+import type { IcvCat } from "../engine/types";
+import IcvSummary from "./IcvSummary";
 import { Cell, DeleteButton, Field, fmt, fq, Head, Sel, useModel, useNotify, useUpdate } from "../ui/kit";
 
 const UNASSIGNED = "\u0000";
@@ -33,7 +36,8 @@ export default function Resources() {
   const currencies = ["", ...p.currencies.map((x) => x.code)];
   const suggestions = sectionsOf(p.resources);
   const newSection = secFilter && secFilter !== UNASSIGNED ? secFilter : "";
-  const cols = 13;
+  const cols = 14;
+  const [view, setView] = useState<"list" | "icv">("list");
   // ---- selection (tick boxes, shift-click ranges, section heading = whole section)
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [lastCheck, setLastCheck] = useState<string | null>(null);
@@ -93,7 +97,7 @@ export default function Resources() {
                 if (secFilter === sk) setSecFilter(name || UNASSIGNED);
               }} />}
           </td>
-          <td colSpan={6} className="muted" style={{ fontWeight: 400 }}>{members.length} resource{members.length === 1 ? "" : "s"}</td>
+          <td colSpan={7} className="muted" style={{ fontWeight: 400 }}>{members.length} resource{members.length === 1 ? "" : "s"}</td>
           <td className="num">{cost ? fmt(cost, d) : ""}</td>
           <td colSpan={2}></td>
           <td><button className="ghost" title="Add a resource to this section" onClick={() => update((x) => { x.resources.push(newResource({ code: "R" + String(x.resources.length + 1).padStart(2, "0"), section: sk === UNASSIGNED ? "" : sk, type: filter || "Material" })); })}>+ Add</button></td>
@@ -110,6 +114,12 @@ export default function Resources() {
         <td style={{ minWidth: 200 }}><Cell label="Description" value={r.desc} onCommit={(v) => set(r.id, "desc", v)} /></td>
         <td><Cell label="Section" value={r.section || ""} list="res-sections" placeholder="Unassigned" onCommit={(v) => set(r.id, "section", v)} width={160} /></td>
         <td><Sel label="Type" value={r.type} options={[...RES_TYPES]} onChange={(v) => set(r.id, "type", v)} width={108} /></td>
+        <td>{comp ? <span className="muted" title="Gangs are split into their components for ICV">from parts</span> :
+          <select aria-label="ICV origin" value={icvValid(r.type, r.icv)} onChange={(e) => set(r.id, "icv", e.target.value)} style={{ width: 150 }}
+            className={icvValid(r.type, r.icv) ? "" : "warn"}>
+            <option value="">— set ICV —</option>
+            {icvOptions(r.type).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select>}</td>
         <td><Cell label="Unit" value={r.unit} onCommit={(v) => set(r.id, "unit", v)} width={52} /></td>
         <td>{comp ? <div className="num muted">gang</div> : <Cell num label="Rate" value={r.rate} onCommit={(v) => set(r.id, "rate", v)} width={86} />}</td>
         <td>{comp ? "" : <Sel label="Currency" value={r.currency} options={currencies.map((x) => [x, x || p.settings.currency] as [string, string])} onChange={(v) => set(r.id, "currency", v)} width={72} />}</td>
@@ -164,6 +174,11 @@ export default function Resources() {
         <button onClick={() => update((x) => { x.resources.push(newResource({ code: "G" + String(x.resources.length + 1).padStart(2, "0"), desc: "New gang", type: "Labour", section: newSection, unit: "hr", components: [] })); })}>+ Composite (gang)</button>
         <button className="pri" onClick={() => update((x) => { x.resources.push(newResource({ code: "R" + String(x.resources.length + 1).padStart(2, "0"), type: filter || "Material", section: newSection })); })}>+ Resource</button>
       </Head>
+      <div className="subtabs" role="tablist" style={{ marginTop: 0 }}>
+        <button role="tab" aria-selected={view === "list"} onClick={() => setView("list")}>Resources</button>
+        <button role="tab" aria-selected={view === "icv"} onClick={() => setView("icv")}>ICV summary</button>
+      </div>
+      {view === "icv" ? <IcvSummary /> : <>
       <div className="row" style={{ marginBottom: 10 }}>
         <Sel label="Filter by section" value={secFilter} options={secOpts} onChange={setSecFilter} />
         <Sel label="Filter by type" value={filter} options={[["", "All types"], ...RES_TYPES.map((t) => [t, t] as [ResType, string])]} onChange={setFilter} />
@@ -186,6 +201,16 @@ export default function Resources() {
           <select aria-label="Set type of selected" value="" onChange={(e) => { const t = e.target.value as ResType; if (t) update((x) => x.resources.forEach((r) => { if (checked.has(r.id)) r.type = t; })); }} style={{ width: "auto" }}>
             <option value="">Set type…</option>
             {RES_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+          </select>
+          <select aria-label="Set ICV origin of selected" value="" style={{ width: "auto" }} onChange={(e) => {
+            const v = e.target.value as IcvCat; if (!v) return;
+            let n = 0;
+            update((x) => x.resources.forEach((r) => { if (checked.has(r.id) && !r.components.length && icvOptions(r.type).some(([k]) => k === v)) { r.icv = v; n++; } }));
+            notify(`ICV origin set to ${ICV_LABEL[v]} for ${n} resource${n === 1 ? "" : "s"}` + (n < checked.size ? ` (${checked.size - n} skipped: wrong type or gang)` : ""));
+          }}>
+            <option value="">Set ICV origin…</option>
+            <optgroup label="Manpower (Labour)">{ICV_MANPOWER.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</optgroup>
+            <optgroup label="Materials & services">{ICV_SUPPLY.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</optgroup>
           </select>
           {!ask ? <button className="danger-solid" onClick={() => setAsk(true)}>Delete selected</button>
             : selUsed.length === 0 ? (
@@ -210,7 +235,7 @@ export default function Resources() {
       <div className="scroll tall">
         <table>
           <thead><tr><th className="sel-cell"><input type="checkbox" aria-label={allShown ? "Clear selection" : "Select all shown resources"} checked={allShown}
-            onChange={() => { setChecked(allShown ? new Set() : new Set(list.map((r) => r.id))); setAsk(false); }} /></th><th>Code</th><th>Description</th><th>Section</th><th>Type</th><th>Unit</th><th className="num">Rate</th><th>Cur.</th><th className="num">Rate ({p.settings.currency})</th><th className="num">Total cost</th><th className="num">Total qty</th><th className="num">Used</th><th></th></tr></thead>
+            onChange={() => { setChecked(allShown ? new Set() : new Set(list.map((r) => r.id))); setAsk(false); }} /></th><th>Code</th><th>Description</th><th>Section</th><th>Type</th><th>ICV origin</th><th>Unit</th><th className="num">Rate</th><th>Cur.</th><th className="num">Rate ({p.settings.currency})</th><th className="num">Total cost</th><th className="num">Total qty</th><th className="num">Used</th><th></th></tr></thead>
           <tbody>
             {rows}
             {!list.length && <tr><td colSpan={cols} className="muted">{p.resources.length ? "No resources match the filters." : "No resources yet."}</td></tr>}
@@ -233,6 +258,7 @@ export default function Resources() {
         }}>Apply</button>
         <span className="muted">Use for escalation to tender date or a revised rate basis. Undo reverses it.</span>
       </div>
+      </>}
     </>
   );
 }

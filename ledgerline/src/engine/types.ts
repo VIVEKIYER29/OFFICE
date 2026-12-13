@@ -1,5 +1,9 @@
 // Ledgerline data model. One Project holds everything for one tender / contract.
 
+/** In-Country Value (ICV) origin. Manpower: Omani / Expat. Materials & services: SME (MIO), Non-SME (MIO & Local),
+    Non-SME Import, Foreign. Finance charges, insurance and bonds are not counted as services. */
+export type IcvCat = "" | "omani" | "expat" | "sme_mio" | "nonsme_mio" | "nonsme_import" | "foreign" | "excluded";
+
 export const RES_TYPES = ["Labour", "Plant", "Material", "Subcontract", "Other"] as const;
 export type ResType = (typeof RES_TYPES)[number];
 
@@ -21,6 +25,7 @@ export interface Resource {
   rate: NumLike; // in `currency`
   currency: string; // "" = base currency
   components: Component[]; // non-empty = composite resource (gang / crew / mix); rate is derived
+  icv?: IcvCat; // ICV origin (gangs take theirs from their components)
   notes?: string;
 }
 
@@ -83,6 +88,7 @@ export interface Prelim {
   rate: NumLike; // fixed: rate; time: rate per month; value: unused
   resId: string; // optional: take the rate from a resource instead
   type: ResType; // cost type for analysis
+  icv?: IcvCat; // ICV origin when not priced from a resource
 }
 
 export interface Markup {
