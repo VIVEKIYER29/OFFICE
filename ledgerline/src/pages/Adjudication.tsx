@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { num, profitForTarget } from "../engine/calc";
-import { RES_TYPES, type Markup } from "../engine/types";
+import { RES_TYPES, type Item, type Markup } from "../engine/types";
 import { Cell, Field, fmt, Head, pct, Sel, Stats, useModel, useNotify, useUpdate } from "../ui/kit";
 
 const SPREAD: [Markup["prelimSpread"], string][] = [
@@ -15,7 +15,7 @@ export default function Adjudication() {
   const d = p.settings.dec, m = p.markup;
   const net = c.sell - c.pcSums;
   const margin = net - c.cost;
-  const items = p.items.filter((i) => i.kind === "item").map((i) => ({ i, x: c.items[i.id] })).sort((a, b) => b.x.amount - a.x.amount);
+  const items = p.items.filter((i): i is Item => i.kind === "item" && !c.items[i.id].secondary).map((i) => ({ i, x: c.items[i.id] })).sort((a, b) => b.x.amount - a.x.amount);
   let cum = 0;
   return (
     <>

@@ -18,11 +18,11 @@ export default function Revisions() {
     const oc = calc(old);
     const key = (r: any) => r.ref || r.desc;
     const oldBy: Record<string, { amount: number; qty: number; rate: number; desc: string }> = {};
-    old.items.forEach((r) => { if (r.kind === "item") oldBy[key(r)] = { amount: oc.items[r.id].amount, qty: oc.items[r.id].qty, rate: oc.items[r.id].sellRate, desc: r.desc }; });
+    old.items.forEach((r) => { if (r.kind === "item" && !oc.items[r.id].secondary) oldBy[key(r)] = { amount: oc.items[r.id].amount, qty: oc.items[r.id].qty, rate: oc.items[r.id].sellRate, desc: r.desc }; });
     const rows: { ref: string; desc: string; was: number; now: number; wasQty: number; nowQty: number; wasRate: number; nowRate: number }[] = [];
     const seen = new Set<string>();
     p.items.forEach((r) => {
-      if (r.kind !== "item") return;
+      if (r.kind !== "item" || c.items[r.id].secondary) return;
       const k = key(r); seen.add(k);
       const o = oldBy[k], x = c.items[r.id];
       rows.push({ ref: r.ref, desc: r.desc, was: o?.amount ?? 0, now: x.amount, wasQty: o?.qty ?? 0, nowQty: x.qty, wasRate: o?.rate ?? 0, nowRate: x.sellRate });

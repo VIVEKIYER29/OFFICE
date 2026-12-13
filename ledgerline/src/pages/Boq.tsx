@@ -19,8 +19,19 @@ export default function Boq() {
   const d = p.settings.dec, cur = p.settings.currency;
   const margin = c.sell - c.cost - c.pcSums;
   const filter = q.trim().toLowerCase();
-  const rows = useMemo(() => p.items.filter((r) => !filter || r.kind === "heading" ||
-    `${r.ref} ${r.desc} ${r.code}`.toLowerCase().includes(filter)), [p.items, filter]);
+  // display order: Level 2 items sit directly under their Level 1 item, wherever they are stored
+  const rows = useMemo(() => {
+    const kidsOf = c.kids, parentOf = c.parentOf;
+    const byId = new Map(p.items.map((r) => [r.id, r]));
+    const ordered: typeof p.items = [];
+    for (const r of p.items) {
+      if (parentOf[r.id]) continue;
+      ordered.push(r);
+      for (const k of kidsOf[r.id] || []) ordered.push(byId.get(k)!);
+    }
+    const hit = (r: (typeof p.items)[number]) => r.kind === "heading" || `${r.ref} ${r.desc} ${r.code}`.toLowerCase().includes(filter);
+    return ordered.filter((r) => !filter || hit(r) || (parentOf[r.id] && hit(byId.get(parentOf[r.id])!)));
+  }, [p.items, filter, c.kids, c.parentOf]);
 
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [lastCheck, setLastCheck] = useState<string | null>(null);
@@ -39,10 +50,10 @@ export default function Boq() {
   /** A heading's block: itself and every row up to the next heading at its level or above. */
   const block = (id: string) => {
     const i = p.items.findIndex((r) => r.id === id), h = p.items[i];
-    if (!h || h.kind !== "heading") return [id];
+    if (!h || h.kind !== "heading") return [id, ...(c.kids[id] || [])];
     const lv = headingLevel(h), out = [id];
-    for (let k = i + 1; k < p.items.length; k++) { const r = p.items[k]; if (r.kind === "heading" ? headingLevel(r) <= lv : (r.level || 99) <= lv) break; out.push(r.id); }
-    return out;
+    for (let k = i + 1; k < p.items.length; k++) { const r = p.items[k]; if (r.kind === "heading" ? headingLevel(r) <= lv : (r.level || 99) <= lv) break; out.push(r.id, ...(c.kids[r.id] || [])); }
+    return [...new Set(out)];
   };
   const check = (id: string, shift: boolean) => {
     const next = new Set(checked);
@@ -58,9 +69,44 @@ export default function Boq() {
   const allShown = rows.length > 0 && rows.every((r) => checked.has(r.id));
   const nItems = p.items.filter((r) => checked.has(r.id) && r.kind === "item").length;
   const nHeads = p.items.filter((r) => checked.has(r.id) && r.kind === "heading").length;
-  const selAmount = p.items.reduce((a, r) => a + (checked.has(r.id) && r.kind === "item" ? c.items[r.id].amount : 0), 0);
+  const selAmount = p.items.reduce((a, r) => a + (checked.has(r.id) && r.kind === "item" && !c.items[r.id].secondary ? c.items[r.id].amount : 0), 0);
+  const checkedItems = p.items.filter((r): r is Item => r.kind === "item" && checked.has(r.id));
+  const nL2 = checkedItems.filter((r) => c.parentOf[r.id]).length;
+  const linkTargets = p.items.filter((r): r is Item => r.kind === "item" && !c.parentOf[r.id] && r.flag !== "pcsum" && !checked.has(r.id));
+  /** Link items to a Level 1 item; they move directly under it. Their own Level 2 items come along (one level only). */
+  const linkTo = (primaryId: string, ids: string[]) => {
+    update((x) => {
+      const prim = x.items.find((r) => r.id === primaryId) as Item;
+      if (!prim) return;
+      delete prim.parentId;
+      const move = new Set(ids.filter((k) => k !== primaryId));
+      x.items.forEach((r) => { if (r.kind === "item" && r.parentId && move.has(r.parentId)) move.add(r.id); }); // flatten
+      const moving = x.items.filter((r): r is Item => r.kind === "item" && move.has(r.id) && r.flag !== "pcsum");
+      moving.forEach((r) => (r.parentId = primaryId));
+      const rest = x.items.filter((r) => !moving.includes(r as Item));
+      // insert after the Level 1 item and any Level 2 items it already has
+      let at = rest.findIndex((r) => r.id === primaryId) + 1;
+      while (at < rest.length && rest[at].kind === "item" && (rest[at] as Item).parentId === primaryId) at++;
+      rest.splice(at, 0, ...moving);
+      x.items = rest;
+    });
+    setChecked(new Set());
+  };
+  const makeL1 = () => {
+    // the first item ticked becomes Level 1 (a Set keeps the order rows were ticked in)
+    const byId = new Map(checkedItems.map((r) => [r.id, r]));
+    const prim = [...checked].map((k) => byId.get(k)).find((r): r is Item => !!r && r.flag !== "pcsum");
+    if (!prim) return;
+    linkTo(prim.id, checkedItems.map((r) => r.id));
+    setSel(prim.id);
+  };
+  const unlinkChecked = () => { update((x) => x.items.forEach((r) => { if (r.kind === "item" && checked.has(r.id)) delete r.parentId; })); setChecked(new Set()); };
   const deleteChecked = () => {
-    update((x) => { x.items = x.items.filter((r) => !checked.has(r.id)); });
+    update((x) => {
+      x.items = x.items.filter((r) => !checked.has(r.id));
+      const live = new Set(x.items.map((r) => r.id));
+      x.items.forEach((r) => { if (r.kind === "item" && r.parentId && !live.has(r.parentId)) delete r.parentId; }); // orphans become ordinary items
+    });
     if (sel && checked.has(sel)) setSel(null);
     setChecked(new Set()); setAskDelete(false);
   };
@@ -104,6 +150,18 @@ export default function Boq() {
           <b>{checked.size} selected</b>
           <span>{nItems} item{nItems === 1 ? "" : "s"}{nHeads ? ` · ${nHeads} heading${nHeads === 1 ? "" : "s"}` : ""} · {cur} {fmt(selAmount, d)}</span>
           <span style={{ flex: 1 }} />
+          {checkedItems.length >= 2 && (
+            <button onClick={makeL1} title="The first item you ticked becomes Level 1; the other ticked items become its Level 2 breakdown">
+              Make Level 1 / Level 2
+            </button>
+          )}
+          {checkedItems.length > 0 && linkTargets.length > 0 && (
+            <select aria-label="Link selected items to a Level 1 item" value="" onChange={(e) => e.target.value && linkTo(e.target.value, checkedItems.map((r) => r.id))} style={{ width: "auto", maxWidth: 260 }}>
+              <option value="">Link as Level 2 of…</option>
+              {linkTargets.map((r) => <option key={r.id} value={r.id}>{c.kids[r.id] ? "L1 · " : ""}{r.ref} {r.desc.slice(0, 50)}</option>)}
+            </select>
+          )}
+          {nL2 > 0 && <button onClick={unlinkChecked}>Unlink Level 2 ({nL2})</button>}
           {nHeads > 0 && (
             <select aria-label="Set level of selected headings" value="" onChange={(e) => e.target.value && setLevel(+e.target.value)} style={{ width: "auto" }}>
               <option value="">Set heading level…</option>
@@ -141,11 +199,12 @@ export default function Boq() {
                   );
                 }
                 const x = c.items[r.id];
+                const l2 = x.secondary, l1 = !!c.kids[r.id];
                 return (
-                  <tr key={r.id} className={"pick" + (sel === r.id ? " sel" : "")} onClick={(e) => pickRow(e, () => setSel(r.id))}>
+                  <tr key={r.id} className={"pick" + (sel === r.id ? " sel" : "") + (l2 ? " l2" : "")} onClick={(e) => pickRow(e, () => setSel(r.id))}>
                     <td className="sel-cell"><input type="checkbox" aria-label={`Select ${r.ref || r.desc}`} checked={checked.has(r.id)} onMouseDown={(e) => (shiftDown.current = e.shiftKey)} onChange={() => { check(r.id, shiftDown.current); shiftDown.current = false; }} /></td>
                     <td><Cell label="Item ref" value={r.ref} onCommit={(v) => edit(r.id, "ref", v)} width={62} /></td>
-                    <td style={{ width: "100%", paddingLeft: 6 + Math.max(0, indent[r.id] - 1) * 16 }}><Cell label="Description" value={r.desc} onCommit={(v) => edit(r.id, "desc", v)} className="desc" /></td>
+                    <td style={{ width: "100%", paddingLeft: 6 + Math.max(0, indent[r.id] - 1) * 16 + (l2 ? 26 : 0) }}><Cell label="Description" value={r.desc} onCommit={(v) => edit(r.id, "desc", v)} className="desc" /></td>
                     <td><Cell label="Unit" value={r.unit} onCommit={(v) => edit(r.id, "unit", v)} width={46} /></td>
                     <td style={{ width: 110 }}>
                       {r.flag === "pcsum" ? <div className="num muted">1</div>
@@ -154,8 +213,10 @@ export default function Boq() {
                     </td>
                     <td className="num muted">{r.flag === "pcsum" ? "" : fmt(x.costRate, d)}</td>
                     <td className="num">{x.manual && r.flag !== "pcsum" ? <span title="Manual rate" className="warn">✎ </span> : null}{fmt(x.sellRate, d)}</td>
-                    <td className="num">{fmt(x.amount, d)}</td>
+                    <td className={"num" + (l2 ? " muted" : "")} title={l2 ? "Carried in its Level 1 item, not added to the tender sum" : l1 ? "Built up from its Level 2 items" : undefined}>{l2 ? `(${fmt(x.amount, d)})` : fmt(x.amount, d)}</td>
                     <td style={{ whiteSpace: "nowrap" }}>
+                      {l1 && <span className="tag d" title="Level 1 item priced from Level 2 items">L1·{c.kids[r.id].length}</span>}{" "}
+                      {l2 && <span className="tag" title="Level 2 item">L2</span>}{" "}
                       {r.flag !== "measured" && <span className="tag w">{r.flag === "pcsum" ? "PC" : r.flag === "provisional" ? "PROV" : "DW"}</span>}{" "}
                       {r.build.length > 0 && <span className="tag b" title="Resource build-up lines">B{r.build.length}</span>}{" "}
                       {r.qtyMode === "dims" && <span className="tag d" title="Dimension rows">D{r.dims.length}</span>}
@@ -170,7 +231,7 @@ export default function Boq() {
             </tbody>
           </table>
         </div>
-        <aside className="side"><ItemPanel id={sel} onSelect={setSel} p={p} c={c} /></aside>
+        <aside className="side"><ItemPanel id={sel} onSelect={setSel} p={p} c={c} linkTo={linkTo} /></aside>
       </div>
     </>
   );
@@ -181,7 +242,7 @@ function pickRow(e: React.MouseEvent, fn: () => void) {
   fn();
 }
 
-function ItemPanel({ id, onSelect, p, c }: { id: string | null; onSelect: (id: string | null) => void; p: Project; c: Calc }) {
+function ItemPanel({ id, onSelect, p, c, linkTo }: { id: string | null; onSelect: (id: string | null) => void; p: Project; c: Calc; linkTo: (primaryId: string, ids: string[]) => void }) {
   const update = useUpdate();
   const notify = useNotify();
   const setLibrary = useStore((s) => s.setLibrary);
@@ -204,7 +265,8 @@ function ItemPanel({ id, onSelect, p, c }: { id: string | null; onSelect: (id: s
         copy.build.forEach((b) => (b.id = uid())); copy.dims.forEach((dd) => (dd.id = uid()));
         update((x) => { x.items.splice(ix + 1, 0, copy); }); onSelect(copy.id);
       }}>Duplicate</button>}
-      <DeleteButton label="Delete" what={it.kind === "heading" ? "section" : "item"} onDelete={() => { update((x) => { x.items = x.items.filter((q) => q.id !== it.id); }); onSelect(null); }} />
+      <DeleteButton label="Delete" what={it.kind === "heading" ? "section" : c.kids[it.id] ? `item and its ${c.kids[it.id].length} Level 2 items` : "item"}
+        onDelete={() => { const gone = new Set([it.id, ...(c.kids[it.id] || [])]); update((x) => { x.items = x.items.filter((q) => !gone.has(q.id)); }); onSelect(null); }} />
     </div>
   );
   if (it.kind === "heading") {
@@ -235,7 +297,18 @@ function ItemPanel({ id, onSelect, p, c }: { id: string | null; onSelect: (id: s
         {([["build", "Rate build-up"], ["dims", "Dimensions"], ["more", "Details"]] as const).map(([k, l]) =>
           <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}>{l}</button>)}
       </div>
+      {c.parentOf[it.id] && (() => {
+        const par = p.items.find((q) => q.id === c.parentOf[it.id]) as Item;
+        return (
+          <div className="note" style={{ margin: "8px 0", borderLeftColor: "var(--accent)" }}>
+            Level 2 of <button className="ghost" style={{ padding: "0 2px", textDecoration: "underline" }} onClick={() => onSelect(par.id)}>{par.ref} {par.desc.slice(0, 50)}</button>.
+            Its amount ({fmt(x.amount, d)}) builds up the Level 1 rate and is not added to the tender sum on its own.{" "}
+            <button className="ghost" onClick={() => mod((i) => { delete i.parentId; })}>Unlink</button>
+          </div>
+        );
+      })()}
       {tab === "build" && <BuildUp it={it} p={p} c={c} mod={mod} />}
+      {tab === "build" && !c.parentOf[it.id] && it.flag !== "pcsum" && <SecondaryPanel it={it} p={p} c={c} onSelect={onSelect} linkTo={linkTo} />}
       {tab === "dims" && <Dims it={it} mod={mod} />}
       {tab === "more" && (
         <div className="stack">
@@ -253,12 +326,12 @@ function ItemPanel({ id, onSelect, p, c }: { id: string | null; onSelect: (id: s
           <Field label="Notes"><Cell multiline label="Notes" value={it.notes || ""} onCommit={(v) => mod((i) => (i.notes = v))} /></Field>
           <CopyBuild it={it} p={p} mod={mod} />
           <div className="row">
-            <button onClick={() => update((x) => {
+            {!c.kids[it.id] && !c.parentOf[it.id] && <button onClick={() => update((x) => {
               const i = x.items.findIndex((q) => q.id === it.id);
               let lv = 1;
               for (let k = i - 1; k >= 0; k--) { const r = x.items[k]; if (r.kind === "heading") { lv = Math.min(4, headingLevel(r) + 1); break; } }
               x.items[i] = newHeading({ id: it.id, ref: it.ref, desc: it.desc, level: lv });
-            })} title="Make this row a heading that totals the items below it">Turn into head item</button>
+            })} title="Make this row a heading that totals the items below it">Turn into head item</button>}
             <button onClick={() => {
               setLibrary((l) => [...l, toLibrary(p, it, it.ref.split(".")[0] || "General")]);
               notify("Saved to the item library");
@@ -325,7 +398,13 @@ function BuildUp({ it, p, c, mod }: { it: Item; p: Project; c: Calc; mod: (fn: (
               );
             })}
             {!it.build.length && <tr><td colSpan={7} className="muted">No build-up yet.</td></tr>}
-            {RES_TYPES.filter((t) => x.costByType[t]).map((t) => (
+            {c.kids[it.id] ? (() => {
+              const ownRate = it.build.reduce((acc, b) => acc + (c.res[b.resId] ? lineUsage(b) * (1 + num(b.waste) / 100) * c.res[b.resId].rate : 0), 0);
+              return <>
+                <tr><td colSpan={5} className="muted">Own build-up</td><td className="num muted">{fmt(ownRate, d)}</td><td></td></tr>
+                <tr><td colSpan={5} className="muted">Level 2 items (see breakdown below)</td><td className="num muted">{fmt(x.costRate - ownRate, d)}</td><td></td></tr>
+              </>;
+            })() : RES_TYPES.filter((t) => x.costByType[t]).map((t) => (
               <tr key={t}><td colSpan={5} className="muted">{t}</td><td className="num muted">{fmt(x.costByType[t], d)}</td><td></td></tr>
             ))}
             <tr className="tot"><td colSpan={5}>Net cost rate</td><td className="num">{fmt(x.costRate, d)}</td><td></td></tr>
@@ -372,5 +451,64 @@ function Dims({ it, mod }: { it: Item; mod: (fn: (i: Item, x: Project) => void) 
       </div>
       <p className="note" style={{ marginTop: 8 }}>Blank columns count as 1. Tick Ddt to deduct openings or existing structures.</p>
     </>
+  );
+}
+
+/** Level 2 (secondary) breakdown of a Level 1 item: its rate = (own build-up + Level 2 total) ÷ its quantity. */
+function SecondaryPanel({ it, p, c, onSelect, linkTo }: { it: Item; p: Project; c: Calc; onSelect: (id: string | null) => void; linkTo: (primaryId: string, ids: string[]) => void }) {
+  const update = useUpdate();
+  const d = p.settings.dec;
+  const kids = (c.kids[it.id] || []).map((k) => p.items.find((q) => q.id === k) as Item);
+  const x = c.items[it.id];
+  const candidates = p.items.filter((r): r is Item => r.kind === "item" && r.id !== it.id && !c.kids[r.id] && c.parentOf[r.id] !== it.id && r.flag !== "pcsum");
+  const addNew = () => {
+    const n = newItem({ ref: `${it.ref}-${String.fromCharCode(97 + kids.length)}`, desc: "New Level 2 item", unit: it.unit, qty: +x.qty.toFixed(3), parentId: it.id, activityId: "" });
+    update((q) => {
+      let at = q.items.findIndex((r) => r.id === it.id) + 1;
+      while (at < q.items.length && q.items[at].kind === "item" && (q.items[at] as Item).parentId === it.id) at++;
+      q.items.splice(at, 0, n);
+    });
+    onSelect(n.id);
+  };
+  return (
+    <div style={{ marginTop: 16 }}>
+      <div className="row" style={{ justifyContent: "space-between", marginBottom: 6 }}>
+        <h3>Level 2 breakdown</h3>
+        {kids.length > 0 && <span className="tag d">Level 1 item</span>}
+      </div>
+      {kids.length ? (
+        <div className="scroll">
+          <table>
+            <thead><tr><th>Ref</th><th>Level 2 item</th><th className="num">Qty</th><th className="num">Amount</th><th className="num">Per {it.unit || "unit"}</th><th></th></tr></thead>
+            <tbody>
+              {kids.map((k) => {
+                const kx = c.items[k.id];
+                return (
+                  <tr key={k.id} className="pick" onClick={(e) => { if (!(e.target as HTMLElement).closest("button")) onSelect(k.id); }}>
+                    <td>{k.ref}</td><td>{k.desc}</td><td className="num">{fq(kx.qty)} {k.unit}</td>
+                    <td className="num">{fmt(kx.amount, d)}</td><td className="num">{fmt(x.qty ? kx.amount / x.qty : 0, d)}</td>
+                    <td><button className="ghost" title="Unlink: make it an ordinary BOQ item" onClick={() => update((q) => { const r = q.items.find((z) => z.id === k.id) as Item; delete r.parentId; })}>Unlink</button></td>
+                  </tr>
+                );
+              })}
+              <tr className="tot"><td colSpan={3}>Level 2 total</td><td className="num">{fmt(x.subAmount, d)}</td><td className="num">{fmt(x.qty ? x.subAmount / x.qty : 0, d)}</td><td></td></tr>
+              {x.qty * x.autoRate - x.subAmount > 0.0005 && <tr><td colSpan={3} className="muted">Own build-up (above)</td><td className="num muted">{fmt(x.qty * x.autoRate - x.subAmount, d)}</td><td className="num muted">{fmt(x.autoRate - (x.qty ? x.subAmount / x.qty : 0), d)}</td><td></td></tr>}
+              <tr className="tot"><td colSpan={3}>Level 1 rate {x.manual ? "(manual)" : ""}</td><td className="num">{fmt(x.amount, d)}</td><td className="num">{fmt(x.sellRate, d)}</td><td></td></tr>
+            </tbody>
+          </table>
+        </div>
+      ) : <p className="muted" style={{ margin: "0 0 6px" }}>Break this item down into Level 2 items, each with its own quantity and build-up. Their total becomes this item's rate (total ÷ {fq(x.qty)} {it.unit}), and only this item counts in the tender.</p>}
+      {x.qty === 0 && kids.length > 0 && <p className="note ddt">This item's quantity is 0, so its rate can't be worked out from the Level 2 total.</p>}
+      <div className="row" style={{ marginTop: 8 }}>
+        <button onClick={addNew}>+ Level 2 item</button>
+        {candidates.length > 0 && (
+          <select aria-label="Link an existing BOQ item as Level 2" value="" onChange={(e) => e.target.value && linkTo(it.id, [e.target.value])} style={{ width: "auto", maxWidth: 230 }}>
+            <option value="">Link existing item…</option>
+            {candidates.map((r) => <option key={r.id} value={r.id}>{r.ref} {r.desc.slice(0, 45)}</option>)}
+          </select>
+        )}
+        {kids.length > 0 && <button className="ghost" onClick={() => update((q) => q.items.forEach((r) => { if (r.kind === "item" && r.parentId === it.id) delete r.parentId; }))}>Unlink all</button>}
+      </div>
+    </div>
   );
 }

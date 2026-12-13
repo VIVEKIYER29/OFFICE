@@ -68,6 +68,7 @@ export interface Item {
   rateOverride: NumLike; // manual sell rate; for a PC / provisional sum this is the sum itself
   flag: ItemFlag;
   activityId: string; // programme activity the item is carried out in ("" = spread over the job)
+  parentId?: string; // set on a Level 2 (secondary) item: the Level 1 (primary) item whose rate it builds up
   level?: number; // outline level from the client's numbering: closes heads at this level or deeper (3.2 after head 3.1)
   notes?: string;
 }

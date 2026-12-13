@@ -51,7 +51,7 @@ export interface Ipc {
 export function workValue(p: Project, c: Calc, v: Valuation | undefined): number {
   if (!v) return 0;
   let s = 0;
-  for (const row of p.items) if (row.kind === "item") s += num(v.done[row.id]) * c.items[row.id].sellRate;
+  for (const row of p.items) if (row.kind === "item" && !c.items[row.id].secondary) s += num(v.done[row.id]) * c.items[row.id].sellRate;
   return s;
 }
 export function varValue(p: Project, v: Valuation | undefined): number {
@@ -156,7 +156,7 @@ export function control(p: Project, t: Timeline): Control {
   const items: Record<string, ItemControl> = {};
   let bac = 0, ev = 0, ac = general, etcSum = 0;
   for (const row of p.items) {
-    if (row.kind !== "item" || row.flag === "pcsum") continue;
+    if (row.kind !== "item" || row.flag === "pcsum" || c.items[row.id].secondary) continue; // Level 2 cost sits in its Level 1 budget
     const x = c.items[row.id];
     const budget = x.costAmt;
     const done = last ? num(last.done[row.id]) : 0;

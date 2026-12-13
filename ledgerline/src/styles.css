@@ -86,6 +86,8 @@ td input.desc { min-width: 200px; }
 .btn.btn-pri { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 tr.headrow.lv2 td, tr.headrow.lv3 td, tr.headrow.lv4 td { background: color-mix(in srgb, var(--accent-soft) 45%, var(--surface)); }
 tr.headrow.lv3 td, tr.headrow.lv4 td { font-weight: 500; }
+tr.l2 td { background: color-mix(in srgb, var(--sunk) 55%, var(--surface)); }
+tr.l2 td:nth-child(3) { box-shadow: inset 2px 0 0 var(--line); }
 td.sel-cell { width: 30px; text-align: center; padding: 3px 2px; }
 td.sel-cell input, th.sel-cell input { width: auto; }
 .selbar { position: sticky; top: 58px; z-index: 4; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; background: var(--ink); color: var(--bg); border-radius: 8px; padding: 8px 12px; margin-bottom: 10px; }

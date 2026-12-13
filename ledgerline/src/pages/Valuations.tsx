@@ -56,6 +56,7 @@ export default function Valuations() {
               <tbody>
                 {p.items.map((r) => {
                   if (r.kind === "heading") return <tr key={r.id} className="headrow"><td>{r.ref}</td><td colSpan={8}>{r.desc}</td></tr>;
+                  if (c.items[r.id].secondary) return null; // Level 2 items are paid through their Level 1 item
                   const x = c.items[r.id], done = num(v.done[r.id]), pd = prev ? num(prev.done[r.id]) : 0, pc = x.qty ? (done / x.qty) * 100 : 0;
                   return (
                     <tr key={r.id}>

@@ -15,7 +15,7 @@ export default function Variations() {
   const d = p.settings.dec;
   const s = variationSummary(p);
   const set = (id: string, f: string, v: unknown) => update((x) => { const r: any = x.variations.find((q) => q.id === id); if (r) r[f] = v; });
-  const rateOpts: [string, string][] = [["", "Insert a BOQ rate…"], ...p.items.filter((i) => i.kind === "item").map((i) => [i.id, `${i.ref} ${i.desc.slice(0, 40)} @ ${fmt(c.items[i.id].sellRate, d)}`] as [string, string])];
+  const rateOpts: [string, string][] = [["", "Insert a BOQ rate…"], ...p.items.filter((i) => i.kind === "item" && !c.items[i.id].secondary).map((i) => [i.id, `${i.ref} ${i.desc.slice(0, 40)} @ ${fmt(c.items[i.id].sellRate, d)}`] as [string, string])];
   return (
     <>
       <Head eyebrow="Change control" title="Variations & claims">

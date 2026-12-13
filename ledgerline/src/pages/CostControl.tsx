@@ -19,7 +19,7 @@ export default function CostControl() {
   let cumA = 0;
   const lastKey = k.byMonth[k.byMonth.length - 1]?.key || "";
   const acSeries = cf.map((r) => { cumA += actualByMonth[r.month.key] || 0; return r.month.key <= lastKey ? cumA : NaN; });
-  const items = p.items.filter((i): i is Item => i.kind === "item" && i.flag !== "pcsum");
+  const items = p.items.filter((i): i is Item => i.kind === "item" && i.flag !== "pcsum" && !c.items[i.id].secondary);
   const itemOpts: [string, string][] = [["", "General / unallocated"], ...items.map((i) => [i.id, `${i.ref} ${i.desc.slice(0, 50)}`] as [string, string])];
   const setCost = (id: string, f: string, v: unknown) => update((x) => { const r: any = x.costs.find((q) => q.id === id); if (r) r[f] = v; });
   const ledger = p.costs.filter((e) => !filterItem || e.itemId === filterItem).sort((a, b) => a.date.localeCompare(b.date));

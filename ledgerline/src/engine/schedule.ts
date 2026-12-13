@@ -67,8 +67,23 @@ export function timeline(p: Project, c: Calc = calcFn(p)): Timeline {
   for (const row of p.items) {
     if (row.kind !== "item") continue;
     const x = c.items[row.id];
-    const w = when(row.activityId);
-    spans.push({ ...w, sell: x.amount, cost: x.costAmt, itemId: row.id });
+    const par = c.parentOf[row.id];
+    // a Level 2 item is carried out in its own activity, or else its Level 1 item's
+    const parAct = par ? (p.items.find((i) => i.id === par) as typeof row | undefined)?.activityId || "" : "";
+    const w = when(row.activityId || parAct);
+    if (!x.secondary) {
+      // a Level 1 item's money follows its Level 2 items where they have their own activities
+      const kidSpans = (c.kids[row.id] || []).map((k) => p.items.find((i) => i.id === k) as typeof row).filter((k) => k.activityId && cp.acts[k.activityId]);
+      let restSell = x.amount, restCost = x.costAmt;
+      const whole = Math.max(x.qty * x.autoRate, x.subAmount) || 1; // own build-up + Level 2 total, before any manual rate
+      for (const k of kidSpans) {
+        const kx = c.items[k.id];
+        const sell = x.amount * (kx.amount / whole);
+        spans.push({ ...when(k.activityId), sell, cost: kx.costAmt, itemId: row.id });
+        restSell -= sell; restCost -= kx.costAmt;
+      }
+      spans.push({ ...w, sell: restSell, cost: restCost, itemId: row.id });
+    }
     for (const b of row.build) {
       const u = lineUsage(b) * (1 + num(b.waste) / 100) * x.qty;
       if (u) explode(b.resId, u, 0, (resId, qty) => resSpans.push({ ...w, sell: 0, cost: 0, qty, resId, itemId: row.id }));

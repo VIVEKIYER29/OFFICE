@@ -24,6 +24,7 @@ export const REPORTS: ReportDef[] = [
           continue;
         }
         const x = c.items[row.id];
+        if (x.secondary) continue; // Level 2 items are internal: the client's bill shows the Level 1 item
         rows.push([row.ref, "  ".repeat(Math.max(0, cur - 1)) + row.desc, row.unit, r(x.qty, 3), r(x.sellRate, d), r(x.amount, d), null]);
       }
       if (p.markup.prelimSpread === "separate" && c.prelimSell) rows.push(["", "Preliminaries", "sum", 1, r(c.prelimSell, d), r(c.prelimSell, d), null]);
@@ -35,7 +36,7 @@ export const REPORTS: ReportDef[] = [
     key: "unpriced", name: "Unpriced BOQ (for enquiries)", group: "Tender",
     build: ({ p, c }) => ({
       name: "Unpriced BOQ", title: `${p.settings.name} — Bill of quantities`, columns: ["Item", "Code", "Description", "Unit", "Qty", "Rate", "Amount"],
-      rows: p.items.map((row) => row.kind === "heading" ? [row.ref, "", row.desc.toUpperCase(), "", null, null, null] : [row.ref, row.code, row.desc, row.unit, r(c.items[row.id].qty, 3), null, null]),
+      rows: p.items.filter((row) => row.kind === "heading" || !c.items[row.id].secondary).map((row) => row.kind === "heading" ? [row.ref, "", row.desc.toUpperCase(), "", null, null, null] : [row.ref, row.code, row.desc, row.unit, r(c.items[row.id].qty, 3), null, null]),
       numeric: [false, false, false, false, true, true, true]
     })
   },
@@ -56,9 +57,14 @@ export const REPORTS: ReportDef[] = [
       const d = p.settings.dec, rows: Sheet["rows"] = [], tot: number[] = [];
       const byId = Object.fromEntries(p.resources.map((x) => [x.id, x]));
       for (const row of p.items) {
-        if (row.kind !== "item" || row.flag === "pcsum") continue;
+        if (row.kind !== "item" || row.flag === "pcsum" || c.items[row.id].secondary) continue;
         const x = c.items[row.id];
         rows.push([row.ref, row.desc, row.unit, null, null, null, null]);
+        // Level 2 (secondary) items that build up this Level 1 rate
+        for (const kid of c.kids[row.id] || []) {
+          const k = p.items.find((i) => i.id === kid) as Item, kx = c.items[kid];
+          rows.push(["", `   L2 ${k.ref} ${k.desc}`, k.unit, r(kx.qty, 3), r(kx.costRate, d), r(x.qty ? kx.costAmt / x.qty : 0, d), "Level 2"]);
+        }
         for (const b of row.build) {
           const res = byId[b.resId]; if (!res) continue;
           const u = lineUsage(b) * (1 + num(b.waste) / 100);
@@ -68,6 +74,26 @@ export const REPORTS: ReportDef[] = [
         tot.push(rows.length); rows.push(["", "   Rate in BOQ", "", null, null, r(x.sellRate, d), ""]);
       }
       return { name: "Rate analysis", title: `${p.settings.name} — Rate analysis`, columns: ["Item", "Description / resource", "Unit", "Usage", "Res. rate", "Cost / unit", "Type"], rows, numeric: [false, false, false, true, true, true, false], totalRows: tot };
+    }
+  },
+  {
+    key: "secondary", name: "Level 1 / Level 2 BOQ", group: "Tender",
+    build: ({ p, c }) => {
+      const d = p.settings.dec, rows: Sheet["rows"] = [], tot: number[] = [];
+      for (const row of p.items) {
+        if (row.kind !== "item" || !c.kids[row.id]) continue;
+        const x = c.items[row.id];
+        tot.push(rows.length);
+        rows.push([row.ref, row.desc, "L1", row.unit, r(x.qty, 3), r(x.sellRate, d), r(x.amount, d)]);
+        for (const kid of c.kids[row.id]) {
+          const k = p.items.find((i) => i.id === kid) as Item, kx = c.items[kid];
+          rows.push([k.ref, "   " + k.desc, "L2", k.unit, r(kx.qty, 3), r(kx.sellRate, d), r(kx.amount, d)]);
+        }
+        const own = x.qty * x.sellRate - x.subAmount;
+        if (Math.abs(own) > 0.0005) rows.push(["", "   Own build-up / rounding / manual rate", "", "", null, null, r(own, d)]);
+        rows.push([]);
+      }
+      return { name: "L1-L2 BOQ", title: `${p.settings.name} — Level 1 items and their Level 2 breakdown`, columns: ["Item", "Description", "Level", "Unit", "Qty", "Rate", "Amount"], rows, numeric: [false, false, false, false, true, true, true], totalRows: tot };
     }
   },
   {
@@ -119,7 +145,7 @@ export const REPORTS: ReportDef[] = [
     key: "measure", name: "Valuation measurement (latest)", group: "Control",
     build: ({ p, c }) => {
       const d = p.settings.dec, v = p.valuations[p.valuations.length - 1];
-      const rows: Sheet["rows"] = p.items.map((row) => row.kind === "heading" ? [row.ref, row.desc.toUpperCase(), "", null, null, null, null] : (() => {
+      const rows: Sheet["rows"] = p.items.filter((row) => row.kind === "heading" || !c.items[row.id].secondary).map((row) => row.kind === "heading" ? [row.ref, row.desc.toUpperCase(), "", null, null, null, null] : (() => {
         const x = c.items[row.id], done = v ? num(v.done[row.id]) : 0;
         return [row.ref, row.desc, row.unit, r(x.qty, 3), r(x.sellRate, d), r(done, 3), r(done * x.sellRate, d)];
       })());

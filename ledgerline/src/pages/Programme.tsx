@@ -36,8 +36,8 @@ export default function Programme() {
   const start = p.settings.startDate;
   const cp = t.cp;
   const value: Record<string, number> = {}, count: Record<string, number> = {};
-  p.items.forEach((i) => { if (i.kind === "item" && i.activityId) { value[i.activityId] = (value[i.activityId] || 0) + c.items[i.id].amount; count[i.activityId] = (count[i.activityId] || 0) + 1; } });
-  const unlinked = p.items.filter((i) => i.kind === "item" && !cp.acts[i.activityId]).length;
+  p.items.forEach((i) => { if (i.kind === "item" && i.activityId && !c.items[i.id].secondary) { value[i.activityId] = (value[i.activityId] || 0) + c.items[i.id].amount; count[i.activityId] = (count[i.activityId] || 0) + 1; } });
+  const unlinked = p.items.filter((i) => i.kind === "item" && !c.items[i.id].secondary && !cp.acts[i.activityId]).length;
   const set = (id: string, f: string, v: unknown) => update((x) => { const r: any = x.activities.find((q) => q.id === id); if (r) r[f] = v; });
   const crit = p.activities.filter((a) => cp.acts[a.id]?.critical).length;
   const used = Object.keys(c.resourceUse).map((id) => p.resources.find((r) => r.id === id)).filter(Boolean) as typeof p.resources;

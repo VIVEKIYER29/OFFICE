@@ -138,3 +138,69 @@ describe("head items roll up", () => {
     expect(c.sections[next.id].sell).toBeCloseTo(amt(d), 9);
   });
 });
+
+describe("Level 1 / Level 2 BOQ", () => {
+  const build = () => {
+    const p = sampleProject();
+    p.markup.roundRates = false;
+    p.markup.prelimSpread = "proportional";
+    const lab = p.resources.find((r) => r.code === "L03")!, rock = p.resources.find((r) => r.code === "M04")!;
+    const primary = newItem({ ref: "9.1", desc: "Rock armour 1–3 t, placed", unit: "t", qty: 1000 });
+    const s1 = newItem({ ref: "9.1-a", desc: "Supply rock", unit: "t", qty: 1050, parentId: primary.id, build: [newLine(rock.id, { usage: 1 })] });
+    const s2 = newItem({ ref: "9.1-b", desc: "Place rock", unit: "hr", qty: 400, parentId: primary.id, build: [newLine(lab.id, { usage: 1 })] });
+    p.items.push(primary, s1, s2);
+    return { p, primary, s1, s2 };
+  };
+  it("carries the Level 2 total in the Level 1 rate and counts it once in the tender", () => {
+    const { p, primary, s1, s2 } = build();
+    const c = calc(p);
+    const a = c.items[s1.id].amount + c.items[s2.id].amount;
+    expect(c.items[primary.id].subAmount).toBeCloseTo(a, 9);
+    expect(c.items[primary.id].amount).toBeCloseTo(a, 6);
+    expect(c.items[primary.id].sellRate).toBeCloseTo(a / 1000, 9);
+    expect(c.items[primary.id].costAmt).toBeCloseTo(c.items[s1.id].costAmt + c.items[s2.id].costAmt, 9);
+    // unlinking gives the same tender sum: the Level 2 amounts are then counted directly and the Level 1 item is zero
+    const q = structuredClone(p);
+    q.items.forEach((i) => { if (i.kind === "item") delete i.parentId; });
+    expect(calc(p).sell).toBeCloseTo(calc(q).sell, 6);
+    expect(c.items[s1.id].secondary).toBe(true);
+  });
+  it("adds the Level 1 item's own build-up to its Level 2 items", () => {
+    const { p, primary } = build();
+    const lab = p.resources.find((r) => r.code === "L01")!;
+    const before = calc(p).items[primary.id].costAmt;
+    (p.items.find((i) => i.id === primary.id) as any).build = [newLine(lab.id, { usage: 0.1 })];
+    expect(calc(p).items[primary.id].costAmt).toBeCloseTo(before + 1000 * 0.1 * 3.2, 9);
+  });
+  it("ignores broken or nested links", () => {
+    const { p, s1, s2 } = build();
+    (p.items.find((i) => i.id === s2.id) as any).parentId = s1.id; // Level 2 under a Level 2 item
+    (p.items.find((i) => i.id === s1.id) as any).parentId = "missing";
+    const c = calc(p);
+    expect(c.items[s1.id].secondary).toBe(false);
+    expect(c.items[s2.id].secondary).toBe(true);
+  });
+  it("profit-for-target still hits the target with Level 2 items", () => {
+    const { p } = build();
+    const prof = profitForTarget(p, 2_000_000);
+    p.markup.profit = prof;
+    expect(calc(p).sell).toBeCloseTo(2_000_000, 2);
+  });
+});
+
+describe("Level 2 items in programme and cost control", () => {
+  it("cash flow still totals the tender sum and cost, with Level 2 items in their own activities", () => {
+    const p = sampleProject();
+    const lab = p.resources.find((r) => r.code === "L03")!;
+    const primary = newItem({ ref: "9.1", unit: "t", qty: 100, activityId: p.activities[1].id });
+    const s1 = newItem({ ref: "9.1a", unit: "hr", qty: 50, parentId: primary.id, activityId: p.activities[3].id, build: [newLine(lab.id, { usage: 1 })] });
+    const s2 = newItem({ ref: "9.1b", unit: "hr", qty: 20, parentId: primary.id, build: [newLine(lab.id, { usage: 1 })] });
+    p.items.push(primary, s1, s2);
+    const c = calc(p), t = timeline(p, c), cf = cashflow(t);
+    expect(cf[cf.length - 1].cumSell).toBeCloseTo(c.sell, 2);
+    expect(cf[cf.length - 1].cumCost).toBeCloseTo(c.cost, 2);
+    const k = control(p, t);
+    expect(k.items[s1.id]).toBeUndefined();
+    expect(k.items[primary.id].budget).toBeCloseTo(c.items[s1.id].costAmt + c.items[s2.id].costAmt, 9);
+  });
+});
