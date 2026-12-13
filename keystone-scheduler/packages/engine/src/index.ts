@@ -16,3 +16,5 @@ export * from './edit';
 export * from './rollup';
 export * from './logic';
 export * from './wbs';
+export * from './numbering';
+export * from './clipboard';

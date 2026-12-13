@@ -238,3 +238,31 @@ tr.driving-row td { background: #fff7ee; }
 .pane-left.full::-webkit-scrollbar { width: 12px; }
 .lvl { display: inline-flex; gap: 2px; }
 .lvl .btn { padding: 4px 8px; }
+
+/* ---------- project details (P6-style tabs) ---------- */
+.pdetails { display: flex; flex-direction: column; }
+.ptabs { display: flex; gap: 2px; padding: 6px 10px 0; border-bottom: 1px solid var(--line); }
+.ptabs button { border: 1px solid transparent; border-bottom: 0; background: none; padding: 5px 12px; cursor: pointer; border-radius: 4px 4px 0 0; color: var(--muted); }
+.ptabs button.on { background: #fff; border-color: var(--line); color: var(--ink); font-weight: 600; margin-bottom: -1px; }
+.pbody { padding: 12px; }
+.pbody .sect { font-weight: 700; background: #eef1f5; padding: 4px 8px; margin: 0 -4px 10px; border-radius: 3px; }
+.pbody .sect + .form + .sect, .pbody .form + .sect { margin-top: 14px; }
+.pbody .cols-defaults { grid-template-columns: repeat(2, minmax(220px, 1fr)); }
+.in.num { text-align: right; }
+.modal .pdetails .pbody { padding: 12px 0; }
+
+/* ---------- right-click menu (P6 style) ---------- */
+.ctx { position: fixed; z-index: 80; background: #fff; border: 1px solid #b9c0cc; box-shadow: 0 6px 22px rgba(0,0,0,.22); padding: 3px 0; min-width: 230px; font-size: 12px; user-select: none; }
+.ctx .ci { position: relative; display: flex; align-items: center; gap: 8px; padding: 4px 12px 4px 8px; cursor: default; white-space: nowrap; }
+.ctx .ci:hover:not(.dis) { background: var(--sel); }
+.ctx .ci.dis { color: #a7adb8; }
+.ctx .ci.danger:not(.dis) .ic { color: var(--neg); }
+.ctx .ic { width: 18px; text-align: center; color: var(--accent); flex: none; }
+.ctx .lb { flex: 1; }
+.ctx .ky { color: var(--muted); padding-left: 18px; }
+.ctx .sep { height: 1px; background: var(--line); margin: 3px 0; }
+.ctx.sub { position: absolute; left: 100%; top: -4px; }
+
+/* ---------- line numbers, font / row size ---------- */
+.grid .ln, .grid .hdr .ln { justify-content: flex-end; color: var(--muted); background: #f3f5f8; font-variant-numeric: tabular-nums; flex: none; }
+.workspace .grid { font-size: var(--grid-font, 12px); }

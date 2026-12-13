@@ -303,7 +303,7 @@ export function GroupSortDialog(props: { layout: Layout; ctx: FieldCtx; project:
           </div>
         ))}
         <button className="btn" onClick={() => setSort([...sort, { key: 'start', dir: 'asc' }])}>+ Add sort key</button>
-        {!sort.length && <p className="muted">No sort: activities are ordered by start date, then Activity ID.</p>}
+        {!sort.length && <p className="muted">No sort keys: activities are ordered by Activity ID.</p>}
       </fieldset>
     </Modal>
   );

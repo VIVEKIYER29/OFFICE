@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { onDurationChanged, onUnitsChanged, percentComplete, stepsPercent, whyItSitsHere, type Activity, type Assignment, type Calendar, type Project, type RelType, type Resource } from '@keystone/engine';
 import { CONSTRAINTS, TYPES, dateOnly, fmtDate, joinDT, money, round, timeOnly, toDays, uid } from '../util';
 
@@ -12,9 +12,14 @@ export function Details(props: {
   updateAct: (patch: Partial<Activity>) => void;
   setProject: (fn: (p: Project) => Project) => void;
   onSelect: (id: string) => void;
+  /** open a tab from outside (right-click → Assign) */
+  requestTab?: { tab: string; n: number } | null;
 }) {
   const { act: a, project: p, calendars, updateAct, setProject } = props;
-  const [tab, setTab] = useState<Tab>('general');
+  const [tab, setTab] = useState<Tab>((props.requestTab?.tab as Tab) || 'general');
+  useEffect(() => {
+    if (props.requestTab) setTab(props.requestTab.tab as Tab);
+  }, [props.requestTab?.n]); // eslint-disable-line react-hooks/exhaustive-deps
   const hpd = calendars.find((c) => c.id === a.calendarId)?.hoursPerDay || 8;
   const isMs = a.type === 'StartMilestone' || a.type === 'FinishMilestone';
   const derived = a.type === 'LevelOfEffort' || a.type === 'WBSSummary';

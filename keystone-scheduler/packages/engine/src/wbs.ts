@@ -13,7 +13,8 @@ import type { Project, WBSNode } from './types';
  *   - Demote: moves into the first WBS element one level below its current one
  *
  * All functions return a new project or throw WbsMoveError with a user-facing message.
- * WBS codes are kept as they are (like P6 WBS short codes); the WBS path updates automatically.
+ * After a WBS move, numbered WBS codes are recalculated from their position (1, 1.1, 1.1.2 …);
+ * custom codes such as "CIV" are kept (see renumberWbsCodes).
  */
 export class WbsMoveError extends Error {}
 
@@ -43,6 +44,27 @@ export function wbsLevel(p: Project, id: string | null): number {
   return lvl;
 }
 
+/** A code is "numbered" when its last segment is a number: 4, 4.2, CIV.3 */
+const isNumbered = (code: string) => /^(.*\.)?\d+$/.test(code.trim());
+
+/**
+ * Recalculate numbered WBS codes from the tree: level-1 elements become 1, 2, 3 …, children
+ * parentCode.1, parentCode.2 … Elements with custom codes keep them (their children still follow
+ * the custom code, e.g. CIV.1).
+ */
+export function renumberWbsCodes(p: Project): Project {
+  const next = new Map<string, string>();
+  const walk = (parentId: string | null, parentCode: string | null) => {
+    siblings(p, parentId).forEach((w, i) => {
+      const code = isNumbered(w.code) ? (parentCode ? `${parentCode}.${i + 1}` : String(i + 1)) : w.code;
+      next.set(w.id, code);
+      walk(w.id, code);
+    });
+  };
+  walk(null, null);
+  return { ...p, wbs: p.wbs.map((w) => (next.has(w.id) ? { ...w, code: next.get(w.id)! } : w)) };
+}
+
 export function demoteWbs(p: Project, id: string): Project {
   const n = getNode(p, id);
   const sib = siblings(p, n.parentId ?? null);
@@ -53,7 +75,7 @@ export function demoteWbs(p: Project, id: string): Project {
   let q: Project = { ...p, wbs: p.wbs.map((w) => (w.id === id ? { ...w, parentId: newParent.id } : w)) };
   q = renumber(q, [...kids, { ...n, parentId: newParent.id }]);
   q = renumber(q, sib.filter((w) => w.id !== id));
-  return q;
+  return renumberWbsCodes(q);
 }
 
 export function promoteWbs(p: Project, id: string): Project {
@@ -68,7 +90,7 @@ export function promoteWbs(p: Project, id: string): Project {
   let q: Project = { ...p, wbs: p.wbs.map((w) => (w.id === id ? moved : w)) };
   q = renumber(q, [...target.slice(0, at), moved, ...target.slice(at)]);
   q = renumber(q, oldSibs);
-  return q;
+  return renumberWbsCodes(q);
 }
 
 export function moveWbs(p: Project, id: string, dir: 'up' | 'down'): Project {
@@ -79,7 +101,7 @@ export function moveWbs(p: Project, id: string, dir: 'up' | 'down'): Project {
   if (j < 0 || j >= sib.length) throw new WbsMoveError(`${n.code} ${n.name} is already the ${dir === 'up' ? 'first' : 'last'} element at this level.`);
   const list = [...sib];
   [list[i], list[j]] = [list[j], list[i]];
-  return renumber(p, list);
+  return renumberWbsCodes(renumber(p, list));
 }
 
 export function promoteActivity(p: Project, activityId: string): Project {

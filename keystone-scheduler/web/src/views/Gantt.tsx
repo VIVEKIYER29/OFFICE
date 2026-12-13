@@ -2,7 +2,13 @@ import { memo, useEffect, useRef, useState } from 'react';
 import { fromMin, intervalsFor, percentComplete, toMin, type Activity, type BaselineActivity, type Calendar, type Layout, type Project, type RelType } from '@keystone/engine';
 import type { Row } from './ActivitiesView';
 
-export const ROW = 24;
+/** row height in px (Table Font and Row); bars are drawn for 24px rows and centred in taller ones */
+export let ROW = 24;
+let OFF = 0;
+export function setRowHeight(h: number) {
+  ROW = Math.max(20, Math.min(48, Math.round(h)));
+  OFF = Math.round((ROW - 24) / 2);
+}
 export const HDR = 54;
 const DAY = 1440;
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -30,6 +36,8 @@ export interface GanttProps {
   onLink: (predId: string, succId: string, type: RelType) => void;
   /** visible width of the Gantt pane: the timescale always fills it, so it can be dragged at any zoom */
   minWidth?: number;
+  /** row height (forces a redraw when Table Font and Row changes) */
+  rowHeight?: number;
   /** the scrolling pane, so the timescale keeps year / month labels in view */
   pane?: React.RefObject<HTMLDivElement>;
 }
@@ -237,7 +245,7 @@ export const Gantt = memo(function Gantt(p: GanttProps) {
     return <rect key={key} x={bx} y={y + dy} width={Math.max(2, x(b.finish) - bx)} height={3} fill={color} />;
   };
   const bar = (a: Activity, i: number) => {
-    const y = i * ROW;
+    const y = i * ROW + OFF;
     const out: (JSX.Element | null)[] = [];
     const crit = a.critical;
     if (bars.baseline) out.push(blBar('bl', p.baseline?.get(a.id), a, y, 'var(--baseline)', 16));
@@ -299,7 +307,7 @@ export const Gantt = memo(function Gantt(p: GanttProps) {
     if (r.kind !== 'act') return;
     const a = r.act;
     if (a.type === 'WBSSummary' || !a.start || !a.finish) return;
-    const y = i * ROW;
+    const y = i * ROW + OFF;
     const sp = span(a);
     const isMs = a.type === 'StartMilestone' || a.type === 'FinishMilestone';
     const movable = a.status === 'NotStarted' && a.type !== 'LevelOfEffort';
@@ -337,7 +345,7 @@ export const Gantt = memo(function Gantt(p: GanttProps) {
   let preview: JSX.Element | null = null;
   if (drag) {
     const dx = drag.x - drag.x0;
-    const y = drag.row * ROW;
+    const y = drag.row * ROW + OFF;
     if (drag.mode === 'move' || drag.mode === 'resize') {
       const gx = drag.mode === 'move' ? drag.bx + dx : drag.bx;
       const gw = drag.mode === 'move' ? drag.bw : Math.max(2, drag.bw + dx);
@@ -368,8 +376,8 @@ export const Gantt = memo(function Gantt(p: GanttProps) {
       const toStart = r.type === 'FS' || r.type === 'SS';
       const x1 = fromFinish ? x(pa.finish) : x(pa.start);
       const x2 = toStart ? x(sa.status === 'InProgress' ? sa.remainingEarlyStart : sa.start) : x(sa.finish);
-      const y1 = pi * ROW + 10;
-      const y2 = si * ROW + 10;
+      const y1 = pi * ROW + OFF + 10;
+      const y2 = si * ROW + OFF + 10;
       const out = fromFinish ? x1 + 5 : x1 - 5;
       const into = toStart ? x2 - 5 : x2 + 5;
       const d = `M${x1},${y1} H${out} V${(y1 + y2) / 2} H${into} V${y2} H${x2}`;
@@ -412,7 +420,7 @@ export const Gantt = memo(function Gantt(p: GanttProps) {
           if (!r.start || !r.finish) return null;
           const sx = x(r.start);
           const w = Math.max(2, x(r.finish) - sx);
-          const y = i * ROW;
+          const y = i * ROW + OFF;
           return (
             <g key={i} pointerEvents="none">
               <rect x={sx} y={y + 8} width={w} height={5} fill={r.color || 'var(--summary)'} />

@@ -1,5 +1,6 @@
-import { useRef, useState } from 'react';
-import type { Calendar } from '@keystone/engine';
+import { useEffect, useRef, useState } from 'react';
+import type { Calendar, Project } from '@keystone/engine';
+import { ProjectDetails } from './ProjectDetails';
 import { api, type ProjectSummary } from '../api';
 import { Modal, type Notify } from '../App';
 import { fmtDate } from '../util';
@@ -16,6 +17,30 @@ export function ProjectsView(props: {
   const { projects, calendars, reload, notify } = props;
   const [sel, setSel] = useState<string | null>(props.currentId);
   const [creating, setCreating] = useState(false);
+  // full project for the details panel (P6 Projects window bottom layout)
+  const [full, setFull] = useState<Project | null>(null);
+  const [draft, setDraft] = useState<Project | null>(null);
+  useEffect(() => {
+    setFull(null);
+    setDraft(null);
+    if (!sel) return;
+    api.project(sel).then((p) => (setFull(p), setDraft(p))).catch(() => undefined);
+  }, [sel]);
+  const dirty = !!draft && !!full && JSON.stringify(draft) !== JSON.stringify(full);
+  const saveDetails = async () => {
+    if (!draft) return;
+    try {
+      const fresh = await api.project(draft.id); // keep activities etc. current, apply only the detail fields
+      const KEYS: (keyof Project)[] = ['code', 'name', 'status', 'responsibleManager', 'client', 'location', 'currency', 'description', 'plannedStart', 'mustFinishBy', 'anticipatedStart', 'anticipatedFinish', 'notebook', 'defaults', 'defaultCalendarId', 'scheduleOptions'];
+      const saved = await api.saveProject({ ...fresh, ...Object.fromEntries(KEYS.map((k) => [k, draft[k]])) });
+      setFull(saved);
+      setDraft(saved);
+      reload();
+      notify('Project details saved');
+    } catch (e) {
+      notify((e as Error).message, true);
+    }
+  };
   const fileRef = useRef<HTMLInputElement>(null);
   const [form, setForm] = useState({ code: '', name: '', plannedStart: new Date().toISOString().slice(0, 10), mustFinishBy: '', defaultCalendarId: '', currency: 'OMR' });
 
@@ -113,6 +138,19 @@ export function ProjectsView(props: {
           </table>
         </div>
         <p className="muted">Double-click a project to open it. XER import brings in WBS, activities, relationships, calendars, resources and assignments; the project is rescheduled on import.</p>
+        {draft && (
+          <div className="card" style={{ padding: 0 }}>
+            <div className="inline" style={{ justifyContent: 'space-between', padding: '8px 12px 0' }}>
+              <h3 style={{ margin: 0 }}>{draft.code} — {draft.name}</h3>
+              <span className="inline">
+                {dirty && <span className="muted">Unsaved changes</span>}
+                <button className="btn" disabled={!dirty} onClick={() => setDraft(full)}>Revert</button>
+                <button className="btn primary" disabled={!dirty} onClick={saveDetails}>Save</button>
+              </span>
+            </div>
+            <ProjectDetails project={draft} calendars={calendars} compact onChange={(patch) => setDraft((d) => (d ? { ...d, ...patch } : d))} />
+          </div>
+        )}
       </div>
       {creating && (
         <Modal

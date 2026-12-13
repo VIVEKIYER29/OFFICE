@@ -119,7 +119,16 @@ TCPI, VAC, BEI. With no baseline assigned, the current project acts as its own b
 - Toolbar ⇤ / ⇥ / ▲ / ▼ (or Alt+Shift+← → ↑ ↓) on the selected row:
   - WBS: **Promote** (level 2 → 1, placed right after its old parent), **Demote** (level 1 → 2, under the WBS element above it), **Move up / down** within the level. Sub-WBS and activities move with it and roll-ups follow.
   - Activity: **Promote** moves it to the parent WBS (level 1 → project level), **Demote** moves it into the first WBS element one level below.
-- WBS codes are kept as typed; all changes can be undone with Ctrl+Z.
+- Numbered WBS codes are recalculated after a level change (e.g. 1 demoted under the element above becomes 1.1, and the codes below close up); custom codes such as CIV are kept. All changes can be undone with Ctrl+Z.
+
+**Right-click menu (as in P6)**
+- Activity Details, Cut / Copy / Paste (Ctrl+X/C/V), Fill Down (Ctrl+E), Add (Ins), Delete (Del), Dissolve, Renumber Activity IDs, Export to Excel, Assign ▸ (Predecessors, Successors, Resources, Activity Codes, Expenses, Steps, UDFs), Link / Unlink Activities, Columns, Line Numbers, Table Font and Row, Filters, Group and Sort, Expand All / Collapse All (Ctrl+Num + / −), Collapse To ▸ Level n.
+- Select several activities with Ctrl+click or Shift+click. Copy + Paste makes new, not-started copies (with the logic between them, resources and expenses) in the selected WBS; Cut + Paste moves the activities. Copy also puts the rows on the Windows clipboard for Excel.
+- Activities are listed in Activity ID order within each WBS unless you sort by a column.
+
+**Project details (Projects page, and Project ▾ → Project Details…)**
+- General (ID, name, status, responsible manager, client, location, currency, description), Dates (planned start, must finish by, data date, anticipated start / finish, scheduled and actual dates), Notebook, Defaults (duration type, % complete type, activity type, cost account, calendar, default duration, Activity ID prefix / suffix / increment, increment from the selected activity) and Settings.
+- New activities use these defaults; Activity IDs are numbered prefix + suffix, then + increment (from the selected activity when that option is on).
 
 **Project data**
 - Activity codes (hierarchical values, colours), user defined fields (text, number, cost, date, indicator, formula), activity steps with weights driving physical %, expenses with cost accounts, duration types (Fixed Duration & Units, Fixed Duration & Units/Time, Fixed Units, Fixed Units/Time), levelling priority.

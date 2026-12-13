@@ -1,4 +1,4 @@
-import type { Activity, Calendar, ConstraintType, Project } from '@keystone/engine';
+import { DEFAULT_PROJECT_DEFAULTS, nextActivityId, type Activity, type Calendar, type ConstraintType, type Project } from '@keystone/engine';
 
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -49,30 +49,27 @@ export const TYPES = [
   { v: 'WBSSummary', l: 'WBS Summary' },
 ] as const;
 
-export function nextActivityCode(p: Project): string {
-  let max = 1000;
-  let prefix = 'A';
-  for (const a of p.activities) {
-    const m = a.code.match(/^([A-Za-z-]*)(\d+)$/);
-    if (m && Number(m[2]) >= max) {
-      max = Number(m[2]);
-      prefix = m[1] || prefix;
-    }
-  }
-  return `${prefix}${max + 10}`;
+export function nextActivityCode(p: Project, selected?: Activity | null): string {
+  return nextActivityId(p, selected);
 }
 
-export function newActivity(p: Project, wbsId: string | null): Activity {
+/** New activity using the project's Defaults (P6 Project → Defaults tab) */
+export function newActivity(p: Project, wbsId: string | null, selected?: Activity | null): Activity {
+  const d = { ...DEFAULT_PROJECT_DEFAULTS, ...(p.defaults || {}) };
+  const hpd = 8;
+  const ms = d.activityType === 'StartMilestone' || d.activityType === 'FinishMilestone';
+  const h = ms ? 0 : d.durationDays * hpd;
   return {
     id: uid(),
-    code: nextActivityCode(p),
+    code: nextActivityId(p, selected),
     name: 'New Activity',
     wbsId,
     calendarId: p.defaultCalendarId,
-    type: 'TaskDependent',
-    percentCompleteType: 'Duration',
-    originalDuration: 40,
-    remainingDuration: 40,
+    type: d.activityType,
+    percentCompleteType: d.percentCompleteType,
+    durationType: d.durationType,
+    originalDuration: h,
+    remainingDuration: h,
     status: 'NotStarted',
     physicalPercent: 0,
     constraint: 'None',

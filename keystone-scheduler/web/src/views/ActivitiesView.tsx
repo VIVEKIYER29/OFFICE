@@ -13,6 +13,16 @@ import {
   drivingSuccessors,
   traceDriving,
   demoteActivity,
+  copyActivities,
+  deleteActivities,
+  dissolveActivities,
+  linkActivities,
+  moveActivities,
+  pasteActivities,
+  renumberActivityIds,
+  unlinkActivities,
+  wbsLevel,
+  type ActivityClip,
   demoteWbs,
   moveWbs,
   promoteActivity,
@@ -41,7 +51,7 @@ import {
 } from '@keystone/engine';
 import { api, api2 } from '../api';
 import { Modal, type Notify } from '../App';
-import { Gantt, HDR, MAX_PPD, MIN_PPD, ROW, scaleFor } from './Gantt';
+import { Gantt, HDR, MAX_PPD, MIN_PPD, ROW, scaleFor, setRowHeight } from './Gantt';
 import { Details } from './Details';
 import { BaselineDialog, CellInput, LogList, ProjectDialog, ScheduleDialog } from './dialogs';
 import { ColumnsDialog, DEFAULT_LAYOUT, FiltersDialog, GroupSortDialog, LayoutsDialog } from './layoutDialogs';
@@ -69,7 +79,9 @@ type DialogKind =
   | 'accounts'
   | 'progress'
   | 'period'
-  | 'level';
+  | 'level'
+  | 'renumber'
+  | 'font';
 
 const START_KEYS = new Set(['start', 'es', 'ls', 'as', 'res', 'bl1s', 'bl2s', 'bl3s', 'uls']);
 const FINISH_KEYS = new Set(['finish', 'ef', 'lf', 'af', 'ref', 'bl1f', 'bl2f', 'bl3f', 'ulf']);
@@ -79,6 +91,12 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
   const [project, setProjectState] = useState<Project | null>(null);
   const [baselines, setBaselines] = useState<[Baseline | null, Baseline | null, Baseline | null]>([null, null, null]);
   const [sel, setSel] = useState<{ kind: 'group' | 'act'; id: string } | null>(null);
+  /** multi-selection of activities (Ctrl+click / Shift+click), in click order */
+  const [multi, setMulti] = useState<string[]>([]);
+  const anchorId = useRef<string | null>(null);
+  const clip = useRef<{ kind: 'copy' | 'cut'; data: ActivityClip; ids: string[] } | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
+  const [detailTab, setDetailTab] = useState<{ tab: string; n: number } | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<{ id: string; k: string; init?: string } | null>(null);
   /** cell cursor (P6 / spreadsheet style) */
@@ -219,7 +237,7 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
     if (q) acts = acts.filter((a) => a.code.toLowerCase().includes(q) || a.name.toLowerCase().includes(q));
     acts = layout.sort.length
       ? sortActivities(acts, layout.sort, ctx)
-      : [...acts].sort((a, b) => (a.start && b.start ? toMin(a.start) - toMin(b.start) : 0) || a.code.localeCompare(b.code, undefined, { numeric: true }));
+      : [...acts].sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true, sensitivity: 'base' }));
     const filtering = active.length > 0 || !!q;
     const span = (xs: Activity[]) => {
       let s: string | null = null;
@@ -322,7 +340,7 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
   const addActivity = () => {
     if (!project) return;
     const wbsId = sel?.kind === 'group' && project.wbs.some((w) => w.id === sel.id) ? sel.id : selectedAct?.wbsId ?? null;
-    const a = newActivity(project, wbsId);
+    const a = newActivity(project, wbsId, selectedAct);
     setProject((p) => ({ ...p, activities: [...p.activities, a] }));
     setSel({ kind: 'act', id: a.id });
   };
@@ -338,15 +356,12 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
   const del = () => {
     if (!project || !sel) return;
     if (sel.kind === 'act') {
+      const ids = selIds.length ? selIds : [sel.id];
       const a = project.activities.find((x) => x.id === sel.id);
-      if (!a || !confirm(`Delete activity ${a.code}? Its relationships, assignments and expenses are removed too.`)) return;
-      setProject((p) => ({
-        ...p,
-        activities: p.activities.filter((x) => x.id !== a.id),
-        relationships: p.relationships.filter((r) => r.predId !== a.id && r.succId !== a.id),
-        assignments: p.assignments.filter((x) => x.activityId !== a.id),
-        expenses: (p.expenses || []).filter((x) => x.activityId !== a.id),
-      }));
+      const what = ids.length > 1 ? `${ids.length} activities` : `activity ${a?.code}`;
+      if (!a || !confirm(`Delete ${what}? Relationships, assignments and expenses are removed too.`)) return;
+      setProject((p) => deleteActivities(p, ids));
+      setMulti([]);
     } else {
       const w = project.wbs.find((x) => x.id === sel.id);
       if (!w || !confirm(`Delete WBS ${w.code} ${w.name}? Its activities and child WBS move to the parent.`)) return;
@@ -427,6 +442,22 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
         e.preventDefault();
         return goDriving(e.key === 'ArrowLeft' ? 'pred' : 'succ');
       }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+        const k = e.key.toLowerCase();
+        if (k === 'c' || k === 'x' || k === 'v' || k === 'e') {
+          e.preventDefault();
+          return k === 'c' ? doCopy(false) : k === 'x' ? doCopy(true) : k === 'v' ? doPaste() : fillDown();
+        }
+        if (e.code === 'NumpadAdd' || e.key === '+') {
+          e.preventDefault();
+          return setCollapsed(new Set());
+        }
+        if (e.code === 'NumpadSubtract' || e.key === '-') {
+          e.preventDefault();
+          return collapseAll();
+        }
+      }
+      if (e.key === 'Escape' && ctxMenu) return setCtxMenu(null);
       if (e.key === 'Insert') return addActivity();
       if (e.key === 'Delete') return del();
       if (!cell || !project) return;
@@ -550,6 +581,139 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
 
   // ---------- driving logic navigation (Back / Fwd / Driving pred / Driving succ / Trace) ----------
   const selActId = sel?.kind === 'act' ? sel.id : null;
+  /** selected activities: the multi-selection when the focused activity is part of it */
+  const selIds = !selActId ? [] : multi.includes(selActId) ? multi : [selActId];
+  const actOrder = () => rows.filter((r) => r.kind === 'act').map((r) => (r as Extract<Row, { kind: 'act' }>).act.id);
+  const inRowOrder = (ids: string[]) => {
+    const o = new Map(actOrder().map((id, i) => [id, i]));
+    return [...ids].sort((a, b) => (o.get(a) ?? 1e9) - (o.get(b) ?? 1e9));
+  };
+  const selectRow = (e: React.MouseEvent, id: string) => {
+    if (e.ctrlKey || e.metaKey) {
+      const next = selIds.includes(id) ? selIds.filter((x) => x !== id) : [...selIds, id];
+      setMulti(next);
+      setSel(next.length ? { kind: 'act', id: next.includes(id) ? id : next[next.length - 1] } : null);
+      anchorId.current = id;
+      return;
+    }
+    if (e.shiftKey && (anchorId.current || selActId)) {
+      const order = actOrder();
+      const i = order.indexOf(anchorId.current || selActId!);
+      const j = order.indexOf(id);
+      if (i >= 0 && j >= 0) {
+        setMulti(order.slice(Math.min(i, j), Math.max(i, j) + 1));
+        setSel({ kind: 'act', id });
+        return;
+      }
+    }
+    anchorId.current = id;
+    setMulti([id]);
+    setSel({ kind: 'act', id });
+  };
+  const collapseAll = () => setCollapsed(new Set(rows.filter((r) => r.kind === 'group').map((r) => (r as Extract<Row, { kind: 'group' }>).id).concat(layout.groupBy === 'wbs' ? (latest.current?.wbs || []).map((w) => w.id) : [])));
+  const collapseTo = (level: number) => {
+    const p = latest.current;
+    if (!p) return;
+    if (layout.groupBy !== 'wbs') return collapseAll();
+    setCollapsed(new Set(p.wbs.filter((w) => wbsLevel(p, w.id) >= level).map((w) => w.id)));
+  };
+  const plural = (n: number) => `${n} activit${n === 1 ? 'y' : 'ies'}`;
+  const doCopy = (cut: boolean) => {
+    const p = latest.current;
+    if (!p || !selIds.length) return notify('Select one or more activities first (Ctrl+click / Shift+click for several).', true);
+    const ids = inRowOrder(selIds);
+    clip.current = { kind: cut ? 'cut' : 'copy', data: copyActivities(p, ids), ids };
+    if (ctx) {
+      const text = [cols.map((c) => c.f.label).join('\t'), ...clip.current.data.activities.map((a) => cols.map((c) => fmtField(c.f, fieldValue(c.f, a, ctx), ctx.hpd(a), p.currency || '')).join('\t'))].join('\n');
+      navigator.clipboard?.writeText(text).catch(() => undefined);
+    }
+    notify(cut ? `${plural(ids.length)} cut. Select a WBS row or an activity in the target WBS and Paste (Ctrl+V) to move them.` : `${plural(ids.length)} copied. Paste (Ctrl+V) into the selected WBS; also copied as text for Excel.`);
+  };
+  const pasteTargetWbs = () => {
+    const p = latest.current;
+    if (!p) return null;
+    if (sel?.kind === 'group' && p.wbs.some((w) => w.id === sel.id)) return sel.id;
+    return p.activities.find((a) => a.id === selActId)?.wbsId ?? null;
+  };
+  const doPaste = () => {
+    const c = clip.current;
+    const p = latest.current;
+    if (!c || !p) return notify('Nothing to paste. Copy (Ctrl+C) or cut (Ctrl+X) activities first.', true);
+    const wbs = pasteTargetWbs();
+    const wname = wbs ? p.wbs.find((w) => w.id === wbs)?.code + ' ' + p.wbs.find((w) => w.id === wbs)?.name : p.code;
+    try {
+      if (c.kind === 'cut') {
+        const ids = c.ids.filter((id) => p.activities.some((a) => a.id === id));
+        setProject(() => moveActivities(p, ids, wbs));
+        clip.current = null;
+        setMulti(ids);
+        notify(`${plural(ids.length)} moved to ${wname}.`);
+      } else {
+        const after = p.activities.find((a) => a.id === selActId) ?? null;
+        const { project: next, newIds } = pasteActivities(p, c.data, wbs, after);
+        setProject(() => reschedule(next, 'preds'));
+        setMulti(newIds);
+        setSel({ kind: 'act', id: newIds[0] });
+        pendingReveal.current = newIds[0];
+        notify(`${plural(newIds.length)} pasted into ${wname} as new, not-started activities.`);
+      }
+    } catch (e) {
+      notify((e as Error).message, true);
+    }
+  };
+  const fillDown = () => {
+    const p = latest.current;
+    if (!p || selIds.length < 2 || !cell) return notify('Select several activities (Shift+click), put the cell cursor in the column to copy down, then Fill Down (Ctrl+E).', true);
+    const ids = inRowOrder(selIds);
+    const src = p.activities.find((a) => a.id === ids[0]);
+    if (!src || !getEditor(cell.k, p, calendars, src)) return notify('That column is calculated and cannot be filled.', true);
+    try {
+      const value = editorInitial(cell.k, src, p, calendars);
+      let next = p;
+      for (const id of ids.slice(1)) next = applyEdit(next, id, cell.k, value, calendars);
+      setProject(() => reschedule(next, cell.k));
+      notify(`Filled ${plural(ids.length - 1)} from ${src.code}.`);
+    } catch (e) {
+      notify((e as Error).message, true);
+    }
+  };
+  const dissolve = () => {
+    const p = latest.current;
+    if (!p || !selIds.length) return;
+    const codes = inRowOrder(selIds).map((id) => p.activities.find((a) => a.id === id)?.code).join(', ');
+    if (!confirm(`Dissolve ${codes}? The activities are deleted and their predecessors are linked to their successors.`)) return;
+    try {
+      setProject(() => reschedule(dissolveActivities(p, selIds), 'preds'));
+      setMulti([]);
+      setSel(null);
+    } catch (e) {
+      notify((e as Error).message, true);
+    }
+  };
+  const linkSel = () => {
+    const p = latest.current;
+    if (!p || selIds.length < 2) return notify('Select two or more activities (Ctrl+click / Shift+click) to link them in order.', true);
+    try {
+      const r = linkActivities(p, inRowOrder(selIds));
+      setProject(() => reschedule(r.project, 'preds'));
+      notify(r.added ? `Added ${r.added} Finish-to-Start relationship${r.added === 1 ? '' : 's'} in table order.` : 'These activities are already linked.');
+    } catch (e) {
+      notify((e as Error).message, true);
+    }
+  };
+  const unlinkSel = () => {
+    const p = latest.current;
+    if (!p || selIds.length < 2) return notify('Select two or more activities to remove the relationships between them.', true);
+    const r = unlinkActivities(p, selIds);
+    if (!r.removed) return notify('There are no relationships between the selected activities.');
+    setProject(() => reschedule(r.project, 'preds'));
+    notify(`Removed ${r.removed} relationship${r.removed === 1 ? '' : 's'}.`);
+  };
+  const openDetailTab = (tab: string) => {
+    if (!selActId) return notify('Select an activity first.', true);
+    if (!(layout.panes?.details ?? true)) setLayout({ panes: { table: true, gantt: true, ...(layout.panes || {}), details: true } });
+    setDetailTab({ tab, n: Date.now() });
+  };
   const goTo = (id: string, record = true) => {
     const p = latest.current;
     if (!p || !p.activities.some((a) => a.id === id)) return;
@@ -709,7 +873,7 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
     const top = ri * ROW;
     if (top < el.scrollTop) el.scrollTop = top;
     else if (top + ROW > el.scrollTop + el.clientHeight - HDR - 14) el.scrollTop = top + ROW - el.clientHeight + HDR + 14;
-    let left = 0;
+    let left = layout.lineNumbers ? 40 : 0;
     for (let i = 0; i < ci; i++) left += cols[i].width;
     const w = cols[ci]?.width ?? 0;
     if (left < el.scrollLeft) el.scrollLeft = left;
@@ -832,8 +996,12 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
   if (!wheelTimer.current) ppdRef.current = effPpd;
 
   if (!project || !ctx) return <div className="page muted">Loading project…</div>;
+  setRowHeight(layout.rowHeight ?? 24);
+  const LNW = layout.lineNumbers ? 40 : 0;
+  const lineNo = new Map<string, number>();
+  if (LNW) rows.forEach((r) => r.kind === 'act' && lineNo.set(r.act.id, lineNo.size + 1));
   const widthOf = (c: { key: string; width: number }) => liveWidths[c.key] ?? c.width;
-  const gridW = cols.reduce((s, c) => s + widthOf(c), 0);
+  const gridW = cols.reduce((s, c) => s + widthOf(c), 0) + LNW;
   const cur = project.currency || '';
   const activeFilters = layout.filterIds.length;
   const cellText = (a: Activity, f: FieldDef): React.ReactNode => {
@@ -894,7 +1062,7 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
   const setBar = (k: keyof Layout['bars']) => setLayout({ bars: { ...bars, [k]: !bars[k] } });
 
   return (
-    <div className="workspace">
+    <div className="workspace" style={{ ['--row' as string]: `${layout.rowHeight ?? 24}px`, ['--grid-font' as string]: `${layout.fontSize ?? 12}px` } as React.CSSProperties}>
       <div className="toolbar">
         <button className="btn primary" onClick={() => setDialog('schedule')}>Schedule<span className="kbd" style={{ color: '#dbe7f5', borderColor: '#7aa6d6' }}>F9</span></button>
         <MenuBtn
@@ -1020,6 +1188,7 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
         <div className={'pane-left' + (panes.gantt ? '' : ' full')} ref={leftRef} style={panes.gantt ? { width: tableW } : undefined} onScroll={syncFromLeft}>
           <div className="grid" style={{ width: gridW }}>
             <div className="hdr">
+              {LNW > 0 && <div className="hc ln" style={{ width: LNW }}>#</div>}
               {cols.map((c) => {
                 const s = layout.sort.findIndex((x) => x.key === c.key);
                 return (
@@ -1049,7 +1218,18 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
                 const isSel = sel?.kind === 'group' && sel.id === r.id;
                 const isWbs = !!r.node;
                 return (
-                  <div key={'g' + r.id} className={`r wbs d${r.depth}${isSel ? ' sel' : ''}`} onClick={() => setSel({ kind: 'group', id: r.id })}>
+                  <div
+                    key={'g' + r.id}
+                    className={`r wbs d${r.depth}${isSel ? ' sel' : ''}`}
+                    onClick={() => (setSel({ kind: 'group', id: r.id }), setMulti([]))}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setSel({ kind: 'group', id: r.id });
+                      setMulti([]);
+                      setCtxMenu({ x: e.clientX, y: e.clientY });
+                    }}
+                  >
+                    {LNW > 0 && <div className="ln" style={{ width: LNW }} />}
                     {cols.map((c, i) => {
                       let v: React.ReactNode = '';
                       if (i === 0)
@@ -1088,9 +1268,23 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
                 );
               }
               const a = r.act;
-              const isSel = sel?.kind === 'act' && sel.id === a.id;
+              const isSel = selIds.includes(a.id) || (sel?.kind === 'act' && sel.id === a.id);
               return (
-                <div key={a.id} className={'r' + (isSel ? ' sel' : '') + (a.critical ? ' crit' : '') + (spot?.has(a.id) ? ' spot' : '')} onClick={() => setSel({ kind: 'act', id: a.id })}>
+                <div
+                  key={a.id}
+                  className={'r' + (isSel ? ' sel' : '') + (a.critical ? ' crit' : '') + (spot?.has(a.id) ? ' spot' : '')}
+                  onClick={(e) => selectRow(e, a.id)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    if (!selIds.includes(a.id)) {
+                      setMulti([a.id]);
+                      setSel({ kind: 'act', id: a.id });
+                      anchorId.current = a.id;
+                    }
+                    setCtxMenu({ x: e.clientX, y: e.clientY });
+                  }}
+                >
+                  {LNW > 0 && <div className="ln" style={{ width: LNW }}>{lineNo.get(a.id)}</div>}
                   {cols.map((c) => {
                     const ed = editorOf(a, c.key);
                     const isCur = cell?.id === a.id && cell.k === c.key;
@@ -1103,7 +1297,8 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
                         title={isEd ? undefined : c.key === 'name' ? a.name : ed ? undefined : 'Calculated – read only'}
                         onClick={(e) => {
                           e.stopPropagation();
-                          setSel({ kind: 'act', id: a.id });
+                          selectRow(e, a.id);
+                          if (e.ctrlKey || e.metaKey || e.shiftKey) return;
                           if (isCur && ed && !isEd) startEdit(a.id, c.key);
                           else if (!isEd) setCell({ id: a.id, k: c.key });
                         }}
@@ -1137,7 +1332,15 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
         )}
         {panes.table && panes.gantt && <div className="divider" onMouseDown={startDivider} onDoubleClick={() => setLayout({ tableWidth: gridW + 2 })} title="Drag to resize the activity table and Gantt chart (double-click: fit the table)" />}
         {panes.gantt && (
-        <div className="pane-right" ref={rightRef} onScroll={syncFromRight}>
+        <div
+          className="pane-right"
+          ref={rightRef}
+          onScroll={syncFromRight}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            setCtxMenu({ x: e.clientX, y: e.clientY });
+          }}
+        >
           <Gantt
             rows={rows}
             project={project}
@@ -1166,6 +1369,7 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
             onLink={addLink}
             minWidth={paneW}
             pane={rightRef}
+            rowHeight={layout.rowHeight ?? 24}
           />
           <div style={{ height: ROW * 2 }} />
         </div>
@@ -1181,9 +1385,83 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
           updateAct={(patch) => updateAct(selectedAct.id, patch)}
           setProject={setProject}
           onSelect={(id) => goTo(id)}
+          requestTab={detailTab}
         />
       )}
 
+      {ctxMenu && (
+        <ContextMenu
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          onClose={() => setCtxMenu(null)}
+          items={[
+            { icon: '🗔', label: 'Activity Details', tick: panes.details, action: () => setPanes({ ...panes, details: !panes.details }) },
+            '-',
+            { icon: '✂', label: 'Cut', key: 'Ctrl+X', disabled: !selIds.length, action: () => doCopy(true) },
+            { icon: '⧉', label: 'Copy', key: 'Ctrl+C', disabled: !selIds.length, action: () => doCopy(false) },
+            { icon: '📋', label: 'Paste', key: 'Ctrl+V', disabled: !clip.current, action: doPaste },
+            { icon: '⇩', label: 'Fill Down', key: 'Ctrl+E', disabled: selIds.length < 2, action: fillDown },
+            '-',
+            { icon: '✚', label: 'Add', key: 'Ins', action: addActivity },
+            { icon: '✖', label: 'Delete', key: 'Del', disabled: !sel, action: del, danger: true },
+            { label: 'Dissolve', disabled: !selIds.length, action: dissolve },
+            { label: 'Renumber Activity IDs', disabled: !project.activities.length, action: () => setDialog('renumber') },
+            { label: 'Export to Excel', action: exportExcel },
+            '-',
+            {
+              label: 'Assign',
+              disabled: !selActId,
+              sub: [
+                { label: 'Predecessors…', action: () => openDetailTab('relationships') },
+                { label: 'Successors…', action: () => openDetailTab('relationships') },
+                { label: 'Resources…', action: () => openDetailTab('resources') },
+                { label: 'Activity Codes…', action: () => openDetailTab('codes') },
+                { label: 'Expenses…', action: () => openDetailTab('expenses') },
+                { label: 'Steps…', action: () => openDetailTab('steps') },
+                { label: 'User Defined Fields…', action: () => openDetailTab('udfs') },
+              ],
+            },
+            { icon: '🔗', label: 'Link Activities', disabled: selIds.length < 2, action: linkSel },
+            { icon: '⛓', label: 'Unlink Activities', disabled: selIds.length < 2, action: unlinkSel },
+            '-',
+            { icon: '▥', label: 'Columns…', action: () => setDialog('columns') },
+            { icon: '#', label: 'Line Numbers', tick: !!layout.lineNumbers, action: () => setLayout({ lineNumbers: !layout.lineNumbers }) },
+            { icon: 'A', label: 'Table Font and Row…', action: () => setDialog('font') },
+            '-',
+            { icon: '⏷', label: 'Filters…', action: () => setDialog('filters') },
+            { icon: '⇅', label: 'Group and Sort…', action: () => setDialog('groupsort') },
+            '-',
+            { icon: '⊞', label: 'Expand All', key: 'Ctrl+Num +', action: () => setCollapsed(new Set()) },
+            { icon: '⊟', label: 'Collapse All', key: 'Ctrl+Num −', action: collapseAll },
+            {
+              icon: '⊟',
+              label: 'Collapse To',
+              sub: [1, 2, 3, 4, 5].map((n) => ({ label: `Level ${n}`, action: () => collapseTo(n) })),
+            },
+          ]}
+        />
+      )}
+      {dialog === 'renumber' && (
+        <RenumberDialog
+          selected={inRowOrder(selIds)}
+          inView={actOrder()}
+          project={project}
+          onClose={() => setDialog(null)}
+          onRun={(ids, prefix, start, inc) => {
+            setProject((p) => renumberActivityIds(p, ids, prefix, start, inc));
+            setDialog(null);
+            notify(`Renumbered ${plural(ids.length)}.`);
+          }}
+        />
+      )}
+      {dialog === 'font' && (
+        <FontDialog
+          fontSize={layout.fontSize ?? 12}
+          rowHeight={layout.rowHeight ?? 24}
+          onClose={() => setDialog(null)}
+          onApply={(fontSize, rowHeight) => (setLayout({ fontSize, rowHeight }), setDialog(null))}
+        />
+      )}
       {dialog === 'schedule' && <ScheduleDialog project={project} onClose={() => setDialog(null)} onRun={runSchedule} />}
       {dialog === 'log' && (
         <Modal title="Schedule Log" width={760} onClose={() => setDialog(null)}>
@@ -1401,6 +1679,131 @@ function LevelDialog(props: {
 }
 
 export { money };
+
+// ---------------------------------------------------------------- right-click menu
+type CtxItem = { icon?: string; label: string; key?: string; disabled?: boolean; tick?: boolean; danger?: boolean; action?: () => void; sub?: CtxItem[] } | '-';
+function ContextMenu(props: { x: number; y: number; items: CtxItem[]; onClose: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState({ x: props.x, y: props.y });
+  const [openSub, setOpenSub] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    setPos({ x: Math.min(props.x, window.innerWidth - r.width - 4), y: Math.max(4, Math.min(props.y, window.innerHeight - r.height - 4)) });
+  }, [props.x, props.y]);
+  useEffect(() => {
+    const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && props.onClose();
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && props.onClose();
+    window.addEventListener('mousedown', close);
+    window.addEventListener('keydown', esc);
+    window.addEventListener('resize', props.onClose);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('keydown', esc);
+      window.removeEventListener('resize', props.onClose);
+    };
+  }, [props]);
+  const render = (items: CtxItem[], sub = false) =>
+    items.map((it, i) =>
+      it === '-' ? (
+        <div key={i} className="sep" />
+      ) : (
+        <div
+          key={i}
+          className={'ci' + (it.disabled ? ' dis' : '') + (it.danger ? ' danger' : '') + (it.sub ? ' has-sub' : '')}
+          onMouseEnter={() => !sub && setOpenSub(it.sub ? i : null)}
+          onClick={() => {
+            if (it.disabled || it.sub) return;
+            props.onClose();
+            it.action?.();
+          }}
+        >
+          <span className="ic">{it.tick ? '✔' : it.icon ?? ''}</span>
+          <span className="lb">{it.label}</span>
+          <span className="ky">{it.key ?? (it.sub ? '▸' : '')}</span>
+          {it.sub && openSub === i && !it.disabled && <div className="ctx sub">{render(it.sub, true)}</div>}
+        </div>
+      ),
+    );
+  return (
+    <div ref={ref} className="ctx" style={{ left: pos.x, top: pos.y }} onContextMenu={(e) => e.preventDefault()}>
+      {render(props.items)}
+    </div>
+  );
+}
+
+function RenumberDialog(props: { selected: string[]; inView: string[]; project: Project; onClose: () => void; onRun: (ids: string[], prefix: string, start: number, inc: number) => void }) {
+  const d = props.project.defaults;
+  const [scope, setScope] = useState<'selected' | 'view'>(props.selected.length > 1 ? 'selected' : 'view');
+  const [prefix, setPrefix] = useState(d?.idPrefix ?? 'A');
+  const [start, setStart] = useState(d?.idSuffix ?? 1000);
+  const [inc, setInc] = useState(d?.idIncrement ?? 10);
+  const ids = scope === 'selected' ? props.selected : props.inView;
+  const width = String(start).length;
+  const preview = ids.slice(0, 4).map((_, i) => `${prefix}${String(start + i * inc).padStart(width, '0')}`);
+  return (
+    <Modal
+      title="Renumber Activity IDs"
+      width={520}
+      onClose={props.onClose}
+      footer={
+        <>
+          <button className="btn" onClick={props.onClose}>Cancel</button>
+          <button className="btn primary" disabled={!ids.length} onClick={() => props.onRun(ids, prefix, start, Math.max(1, inc))}>Renumber</button>
+        </>
+      }
+    >
+      <div className="radio">
+        <label><input type="radio" checked={scope === 'selected'} disabled={!props.selected.length} onChange={() => setScope('selected')} /> Selected activities ({props.selected.length})</label>
+        <label><input type="radio" checked={scope === 'view'} onChange={() => setScope('view')} /> All activities shown in the table ({props.inView.length})</label>
+      </div>
+      <div className="form" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
+        <label><span>Prefix</span><input className="in" value={prefix} onChange={(e) => setPrefix(e.target.value)} /></label>
+        <label><span>Start at (suffix)</span><input className="in" type="number" value={start} onChange={(e) => setStart(Math.max(0, Math.round(Number(e.target.value) || 0)))} /></label>
+        <label><span>Increment</span><input className="in" type="number" min={1} value={inc} onChange={(e) => setInc(Math.max(1, Math.round(Number(e.target.value) || 1)))} /></label>
+      </div>
+      <p className="muted">Activities are numbered in table order: {preview.join(', ')}{ids.length > 4 ? ' …' : ''}. IDs already used by other activities are skipped. Undo with Ctrl+Z.</p>
+    </Modal>
+  );
+}
+
+function FontDialog(props: { fontSize: number; rowHeight: number; onClose: () => void; onApply: (font: number, row: number) => void }) {
+  const [font, setFont] = useState(props.fontSize);
+  const [row, setRow] = useState(props.rowHeight);
+  return (
+    <Modal
+      title="Table Font and Row"
+      width={420}
+      onClose={props.onClose}
+      footer={
+        <>
+          <button className="btn" onClick={() => (setFont(12), setRow(24))} style={{ marginRight: 'auto' }}>Default</button>
+          <button className="btn" onClick={props.onClose}>Cancel</button>
+          <button className="btn primary" onClick={() => props.onApply(font, row)}>Apply</button>
+        </>
+      }
+    >
+      <div className="form" style={{ gridTemplateColumns: '1fr 1fr' }}>
+        <label>
+          <span>Font size</span>
+          <select className="in" value={font} onChange={(e) => setFont(Number(e.target.value))}>
+            {[10, 11, 12, 13, 14, 15, 16].map((n) => <option key={n} value={n}>{n} px</option>)}
+          </select>
+        </label>
+        <label>
+          <span>Row height</span>
+          <select className="in" value={row} onChange={(e) => setRow(Number(e.target.value))}>
+            {[20, 22, 24, 26, 28, 32, 36, 40].map((n) => <option key={n} value={n}>{n} px</option>)}
+          </select>
+        </label>
+      </div>
+      <div className="grid" style={{ marginTop: 12, border: '1px solid var(--line)', fontSize: font }}>
+        <div className="r" style={{ height: row }}><div style={{ width: 90 }}>A1000</div><div style={{ width: 220 }}>Sample activity name</div></div>
+      </div>
+    </Modal>
+  );
+}
 
 // ---------------------------------------------------------------- in-cell editor
 function CellEditor(props: { editor: Editor; init: string; typed: boolean; onCommit: (v: string, move: 'down' | 'right' | 'left' | 'none') => void; onCancel: () => void }) {

@@ -3,6 +3,7 @@ import type { Calendar, LogEntry, Project, ScheduleOptions } from '@keystone/eng
 import { api, type BaselineSummary } from '../api';
 import { Modal, type Notify } from '../App';
 import { dateOnly, fmtDate } from '../util';
+import { ProjectDetails } from './ProjectDetails';
 
 export function CellInput(props: { init: string; onDone: (v: string) => void; onCancel: () => void }) {
   const [v, setV] = useState(props.init);
@@ -173,32 +174,21 @@ export function ScheduleDialog(props: { project: Project; onClose: () => void; o
 }
 
 export function ProjectDialog(props: { project: Project; calendars: Calendar[]; onClose: () => void; onSave: (patch: Partial<Project>) => void }) {
-  const p = props.project;
-  const [f, setF] = useState({ code: p.code, name: p.name, plannedStart: dateOnly(p.plannedStart), mustFinishBy: dateOnly(p.mustFinishBy), defaultCalendarId: p.defaultCalendarId, currency: p.currency || '' });
+  const [draft, setDraft] = useState<Project>(structuredClone(props.project));
+  const KEYS: (keyof Project)[] = ['code', 'name', 'status', 'responsibleManager', 'client', 'location', 'currency', 'description', 'plannedStart', 'mustFinishBy', 'anticipatedStart', 'anticipatedFinish', 'notebook', 'defaults', 'defaultCalendarId', 'scheduleOptions'];
   return (
     <Modal
       title="Project Details"
+      width={860}
       onClose={props.onClose}
       footer={
         <>
           <button className="btn" onClick={props.onClose}>Cancel</button>
-          <button className="btn primary" onClick={() => props.onSave({ ...f, plannedStart: f.plannedStart + 'T08:00', mustFinishBy: f.mustFinishBy ? f.mustFinishBy + 'T17:00' : null })}>Save</button>
+          <button className="btn primary" onClick={() => props.onSave(Object.fromEntries(KEYS.map((k) => [k, draft[k]])) as Partial<Project>)}>Save</button>
         </>
       }
     >
-      <div className="form">
-        <label><span>Project ID</span><input className="in" value={f.code} onChange={(e) => setF({ ...f, code: e.target.value })} /></label>
-        <label><span>Project Name</span><input className="in" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
-        <label><span>Planned Start</span><input className="in" type="date" value={f.plannedStart} onChange={(e) => setF({ ...f, plannedStart: e.target.value })} /></label>
-        <label><span>Must Finish By</span><input className="in" type="date" value={f.mustFinishBy} onChange={(e) => setF({ ...f, mustFinishBy: e.target.value })} /></label>
-        <label>
-          <span>Default Calendar</span>
-          <select className="in" value={f.defaultCalendarId} onChange={(e) => setF({ ...f, defaultCalendarId: e.target.value })}>
-            {props.calendars.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </select>
-        </label>
-        <label><span>Currency</span><input className="in" value={f.currency} onChange={(e) => setF({ ...f, currency: e.target.value })} /></label>
-      </div>
+      <ProjectDetails project={draft} calendars={props.calendars} onChange={(patch) => setDraft((d) => ({ ...d, ...patch }))} />
       <p className="muted">Must Finish By sets the late finish of activities without successors (P6 behaviour). Leave blank to use the project’s early finish.</p>
     </Modal>
   );

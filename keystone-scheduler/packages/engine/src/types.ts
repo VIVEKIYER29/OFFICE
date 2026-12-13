@@ -122,6 +122,10 @@ export interface Layout {
   panes?: { table: boolean; gantt: boolean; details: boolean };
   /** scroll the Gantt chart to the selected activity's bar */
   followSelection?: boolean;
+  /** right-click → Line Numbers / Table Font and Row */
+  lineNumbers?: boolean;
+  fontSize?: number;
+  rowHeight?: number;
   baselineCompareId?: string | null;
 }
 
@@ -313,6 +317,16 @@ export interface Project {
   layouts?: Layout[];
   filters?: Filter[];
   activeLayoutId?: string | null;
+  // ---- P6 project details (General / Dates / Notebook / Defaults / Settings tabs) ----
+  status?: 'Planned' | 'Active' | 'Inactive' | 'What-If';
+  responsibleManager?: string;
+  client?: string;
+  location?: string;
+  description?: string;
+  notebook?: string;
+  anticipatedStart?: string | null;
+  anticipatedFinish?: string | null;
+  defaults?: ProjectDefaults;
   /** the layout currently shown in the Activities view (auto-saved) */
   workingLayout?: Layout | null;
   /** last levelling run */
@@ -321,6 +335,34 @@ export interface Project {
   lastScheduled?: string | null;
   scheduledFinish?: string | null;
 }
+
+/** P6 Project → Defaults tab: values used for new activities and auto-numbering */
+export interface ProjectDefaults {
+  durationType: DurationType;
+  percentCompleteType: PercentCompleteType;
+  activityType: ActivityType;
+  costAccountId?: string | null;
+  /** Activity ID prefix (e.g. A), suffix = starting number (e.g. 1000), increment (e.g. 10) */
+  idPrefix: string;
+  idSuffix: number;
+  idIncrement: number;
+  /** increment the new Activity ID from the selected activity instead of the highest ID */
+  incrementFromSelected: boolean;
+  /** default original duration of new activities, in days */
+  durationDays: number;
+}
+
+export const DEFAULT_PROJECT_DEFAULTS: ProjectDefaults = {
+  durationType: 'FixedDurationUnits',
+  percentCompleteType: 'Duration',
+  activityType: 'TaskDependent',
+  costAccountId: null,
+  idPrefix: 'A',
+  idSuffix: 1000,
+  idIncrement: 10,
+  incrementFromSelected: true,
+  durationDays: 5,
+};
 
 export interface BaselineActivity {
   id: string;

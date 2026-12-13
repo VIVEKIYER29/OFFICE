@@ -39,6 +39,16 @@ describe('WBS level changes', () => {
     expect(kids(moveWbs(base(), 'w3', 'up'), null)).toEqual(['w1', 'w3', 'w2']);
     expect(() => moveWbs(base(), 'w1', 'up')).toThrow(/already the first/);
   });
+  it('renumbers WBS codes after a level change', () => {
+    const codes = (p: Project) => Object.fromEntries(p.wbs.map((w) => [w.id, w.code]));
+    let p = demoteWbs(base(), 'w2'); // Build under Design
+    expect(codes(p)).toEqual({ w1: '1', w2: '1.1', w21: '1.1.1', w22: '1.1.2', w3: '2' });
+    p = promoteWbs(p, 'w22'); // Deck back to level 2, after Build
+    expect(codes(p)).toEqual({ w1: '1', w2: '1.1', w21: '1.1.1', w22: '1.2', w3: '2' });
+    const custom = base();
+    custom.wbs[0].code = 'DES';
+    expect(codes(demoteWbs(custom, 'w2'))).toEqual({ w1: 'DES', w2: 'DES.1', w21: 'DES.1.1', w22: 'DES.1.2', w3: '2' });
+  });
   it('refuses impossible moves', () => {
     expect(() => demoteWbs(base(), 'w1')).toThrow(/no WBS element above/);
     expect(() => promoteWbs(base(), 'w1')).toThrow(/already at level 1/);
