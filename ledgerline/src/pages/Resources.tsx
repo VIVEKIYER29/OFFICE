@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { num } from "../engine/calc";
 import { newResource, sectionsOf } from "../engine/factory";
 import { RES_TYPES, type Resource, type ResType } from "../engine/types";
@@ -33,7 +33,46 @@ export default function Resources() {
   const currencies = ["", ...p.currencies.map((x) => x.code)];
   const suggestions = sectionsOf(p.resources);
   const newSection = secFilter && secFilter !== UNASSIGNED ? secFilter : "";
-  const cols = 12;
+  const cols = 13;
+  // ---- selection (tick boxes, shift-click ranges, section heading = whole section)
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+  const [lastCheck, setLastCheck] = useState<string | null>(null);
+  const [ask, setAsk] = useState(false);
+  const shiftDown = useRef(false);
+  const check = (ids: string[], anchor: string) => {
+    const on = !ids.every((k) => checked.has(k));
+    let range = ids;
+    if (shiftDown.current && lastCheck && ids.length === 1) {
+      const a = list.findIndex((r) => r.id === lastCheck), b = list.findIndex((r) => r.id === anchor);
+      if (a >= 0 && b >= 0) range = list.slice(Math.min(a, b), Math.max(a, b) + 1).map((r) => r.id);
+    }
+    const next = new Set(checked);
+    range.forEach((k) => (on ? next.add(k) : next.delete(k)));
+    setChecked(next); setLastCheck(anchor); setAsk(false); shiftDown.current = false;
+  };
+  const box = (ids: string[], anchor: string, label: string) => (
+    <input type="checkbox" aria-label={label} checked={ids.length > 0 && ids.every((k) => checked.has(k))}
+      onMouseDown={(e) => (shiftDown.current = e.shiftKey)} onChange={() => check(ids, anchor)} />
+  );
+  const selRes = p.resources.filter((r) => checked.has(r.id));
+  const selUsed = selRes.filter((r) => used[r.id]);
+  const allShown = list.length > 0 && list.every((r) => checked.has(r.id));
+  /** Delete resources; with `strip`, also take them out of build-ups, gangs, prelims and enquiry lines. */
+  const removeResources = (ids: Set<string>, strip: boolean) => {
+    let lines = 0;
+    update((x) => {
+      if (strip) {
+        x.items.forEach((i) => { if (i.kind === "item") { const n = i.build.length; i.build = i.build.filter((b) => !ids.has(b.resId)); lines += n - i.build.length; } });
+        x.resources.forEach((r) => (r.components = r.components.filter((cp) => !ids.has(cp.resId))));
+        // a preliminary priced from a deleted resource keeps today's rate as a typed rate
+        x.prelims.forEach((pr) => { if (ids.has(pr.resId)) { pr.rate = +(c.res[pr.resId]?.rate || 0).toFixed(4); pr.resId = ""; } });
+        x.enquiries.forEach((e) => e.lines.forEach((l) => { if (ids.has(l.resId)) l.resId = ""; }));
+      }
+      x.resources = x.resources.filter((r) => !ids.has(r.id));
+    });
+    notify(`Deleted ${ids.size} resource${ids.size === 1 ? "" : "s"}` + (lines ? ` and ${lines} build-up line${lines === 1 ? "" : "s"} that used them` : ""));
+    setChecked(new Set()); setAsk(false);
+  };
 
   const rows: JSX.Element[] = [];
   let lastSec: string | null = null;
@@ -45,6 +84,7 @@ export default function Resources() {
       const cost = members.reduce((a, x) => a + (c.resourceUse[x.id]?.cost || 0), 0);
       rows.push(
         <tr key={"sec-" + sk} className="headrow">
+          <td className="sel-cell">{box(members.map((x) => x.id), members[0].id, `Select section ${secName(sk)}`)}</td>
           <td colSpan={2}>
             {sk === UNASSIGNED ? <span style={{ padding: "4px 5px", display: "inline-block" }}>Unassigned</span> :
               <Cell label={`Rename section ${sk}`} value={sk} onCommit={(v) => {
@@ -64,7 +104,8 @@ export default function Resources() {
     const comp = r.components.length > 0;
     const ru = c.resourceUse[r.id];
     rows.push(
-      <tr key={r.id} className={open === r.id ? "sel" : ""}>
+      <tr key={r.id} className={open === r.id || checked.has(r.id) ? "sel" : ""}>
+        <td className="sel-cell">{box([r.id], r.id, `Select ${r.code || r.desc}`)}</td>
         <td><Cell label="Code" value={r.code} onCommit={(v) => set(r.id, "code", v)} width={62} /></td>
         <td style={{ minWidth: 200 }}><Cell label="Description" value={r.desc} onCommit={(v) => set(r.id, "desc", v)} /></td>
         <td><Cell label="Section" value={r.section || ""} list="res-sections" placeholder="Unassigned" onCommit={(v) => set(r.id, "section", v)} width={160} /></td>
@@ -85,8 +126,8 @@ export default function Resources() {
     if (open === r.id)
       rows.push(
         <tr key={r.id + "-c"}>
-          <td></td>
-          <td colSpan={cols - 1}>
+          <td></td><td></td>
+          <td colSpan={cols - 2}>
             <div className="panel" style={{ margin: "6px 0" }}>
               <h3 style={{ marginBottom: 6 }}>Components per 1 {r.unit} of {r.desc}</h3>
               <table>
@@ -129,11 +170,47 @@ export default function Resources() {
         <label className="row muted"><input type="checkbox" checked={grouped} onChange={(e) => setGrouped(e.target.checked)} /> Group by section</label>
         <span className="muted">{list.length} of {p.resources.length} resources</span>
       </div>
+      {checked.size > 0 && (
+        <div className="selbar" role="region" aria-label="Selected resources">
+          <b>{checked.size} selected</b>
+          <span>{selUsed.length ? `${selUsed.length} used in build-ups, gangs or prelims` : "none in use"}</span>
+          <span style={{ flex: 1 }} />
+          <input list="res-sections" aria-label="Move selected to section" placeholder="Move to section…" style={{ width: 180 }}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter") return;
+              const v = (e.target as HTMLInputElement).value.trim();
+              update((x) => x.resources.forEach((r) => { if (checked.has(r.id)) r.section = v; }));
+              notify(`${checked.size} resource${checked.size === 1 ? "" : "s"} moved to ${v || "Unassigned"}`);
+              (e.target as HTMLInputElement).value = "";
+            }} />
+          <select aria-label="Set type of selected" value="" onChange={(e) => { const t = e.target.value as ResType; if (t) update((x) => x.resources.forEach((r) => { if (checked.has(r.id)) r.type = t; })); }} style={{ width: "auto" }}>
+            <option value="">Set type…</option>
+            {RES_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+          </select>
+          {!ask ? <button className="danger-solid" onClick={() => setAsk(true)}>Delete selected</button>
+            : selUsed.length === 0 ? (
+              <>
+                <span>Delete {checked.size}?</span>
+                <button className="danger-solid" onClick={() => removeResources(new Set(checked), false)}>Delete</button>
+                <button onClick={() => setAsk(false)}>Keep</button>
+              </>
+            ) : (
+              <>
+                <span>{selUsed.length} in use:</span>
+                {selRes.length > selUsed.length && <button onClick={() => removeResources(new Set(selRes.filter((r) => !used[r.id]).map((r) => r.id)), false)}>Delete the {selRes.length - selUsed.length} unused only</button>}
+                <button className="danger-solid" onClick={() => removeResources(new Set(checked), true)} title="Their build-up lines, gang components and enquiry links are removed; prelims keep the rate as typed">Delete all and remove from build-ups</button>
+                <button onClick={() => setAsk(false)}>Keep</button>
+              </>
+            )}
+          <button onClick={() => { setChecked(new Set()); setAsk(false); }}>Clear</button>
+        </div>
+      )}
       <datalist id="res-sections">{suggestions.map((s) => <option key={s} value={s} />)}</datalist>
       <p className="note" style={{ marginBottom: 12 }}>Give each resource a section (Project management, Dredging, Breakwater …): type a new name or pick one from the list. Rename a section from its heading row. Change a rate and every item that uses it re-prices; foreign-currency rates convert at the exchange rates on Projects & settings; gangs take their rate from their components. Import and export include the Section column.</p>
       <div className="scroll tall">
         <table>
-          <thead><tr><th>Code</th><th>Description</th><th>Section</th><th>Type</th><th>Unit</th><th className="num">Rate</th><th>Cur.</th><th className="num">Rate ({p.settings.currency})</th><th className="num">Total cost</th><th className="num">Total qty</th><th className="num">Used</th><th></th></tr></thead>
+          <thead><tr><th className="sel-cell"><input type="checkbox" aria-label={allShown ? "Clear selection" : "Select all shown resources"} checked={allShown}
+            onChange={() => { setChecked(allShown ? new Set() : new Set(list.map((r) => r.id))); setAsk(false); }} /></th><th>Code</th><th>Description</th><th>Section</th><th>Type</th><th>Unit</th><th className="num">Rate</th><th>Cur.</th><th className="num">Rate ({p.settings.currency})</th><th className="num">Total cost</th><th className="num">Total qty</th><th className="num">Used</th><th></th></tr></thead>
           <tbody>
             {rows}
             {!list.length && <tr><td colSpan={cols} className="muted">{p.resources.length ? "No resources match the filters." : "No resources yet."}</td></tr>}
