@@ -51,6 +51,7 @@ export interface Heading {
   kind: "heading";
   ref: string;
   desc: string;
+  level?: number; // 1 = bill / section, 2 = head item, 3+ = sub-head; totals roll up through the levels
 }
 
 export interface Item {
@@ -67,6 +68,7 @@ export interface Item {
   rateOverride: NumLike; // manual sell rate; for a PC / provisional sum this is the sum itself
   flag: ItemFlag;
   activityId: string; // programme activity the item is carried out in ("" = spread over the job)
+  level?: number; // outline level from the client's numbering: closes heads at this level or deeper (3.2 after head 3.1)
   notes?: string;
 }
 

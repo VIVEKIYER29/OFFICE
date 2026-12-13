@@ -6,7 +6,7 @@ It covers the whole job, from tender to final account:
 
 | Stage | Module | What it does |
 |---|---|---|
-| Estimate | **BOQ & pricing** | Sections and items, measurement codes (CESMM4 etc.), measured / provisional / PC sum / daywork items, filter, renumber, duplicate, reorder. |
+| Estimate | **BOQ & pricing** | Sections, head items and sub-heads (up to 4 levels) that carry the rolled-up total of their sub-items; measurement codes (CESMM4 etc.), measured / provisional / PC sum / daywork items, filter, renumber, duplicate, reorder; tick boxes with select-all and shift-click ranges to delete or re-level many rows at once. |
 | | **Item worksheet** | Rate build-up from resources: usage per unit *or* output per hour × gang size, waste %, cost split by type, manual rate override, copy build-up from another item. |
 | | **Dimension sheets** | Times × L × W × D rows with deductions; can drive the BOQ quantity. |
 | | **Take-off** | **CAD drawings (DXF)** from AutoCAD or any CAD program, measured in real drawing units with no calibration: pick a line or outline to take its length, perimeter or area, or trace with snapping to ends and corners; layer on/off; blocks, arcs, polyline bulges, circles, ellipses and splines. Also PDF sheets and images with per-sheet calibration. Length / area / count measures go to an item's dimension sheet. DWG files: save as DXF first (Save As → DXF, or DXFOUT). |
@@ -24,7 +24,7 @@ It covers the whole job, from tender to final account:
 | | **Price adjustment** | Indexation formula Pn = a + Σ wᵢ·Iᵢ/I₀ᵢ, applied period by period to certificates. |
 | Data | **Item library** | Priced items with their build-ups, shared across estimates. |
 | | **Reports** | Priced and unpriced BOQ, tender summary, rate analysis, resource requirement by section, programme, cash flow, IPCs, measurement, cost report, cost by type, variation and subcontract registers — on screen, print, .xlsx or .csv. |
-| | **Import / export** | Import client BOQs, resource rate lists and actual costs (SAP / accounts exports) from Excel or CSV; export a full workbook; backup and restore estimates and the library. |
+| | **Import / export** | Import client BOQs (with a preview to choose head items and their levels — suggested from blank quantities and item numbering such as 3 / 3.1 / 3.1.1), resource rate lists and actual costs (SAP / accounts exports) from Excel or CSV; export a full workbook; backup and restore estimates and the library. |
 
 Undo / redo (Ctrl+Z / Ctrl+Y) covers every change. A sample marine estimate with **illustrative** rates loads on first run.
 

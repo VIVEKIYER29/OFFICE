@@ -81,6 +81,16 @@ td input:focus, td select:focus { border-color: var(--accent); background: var(-
 td input.desc { min-width: 200px; }
 .side td { padding: 3px 4px; }
 .side th { padding: 7px 4px; }
+.modal-back { position: fixed; inset: 0; z-index: 30; background: color-mix(in srgb, var(--ink) 45%, transparent); display: grid; place-items: center; padding: 16px; }
+.modal { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; width: min(1180px, 100%); max-height: calc(100vh - 32px); overflow: auto; padding: 18px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 20px 60px rgba(0,0,0,.25); }
+.btn.btn-pri { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+tr.headrow.lv2 td, tr.headrow.lv3 td, tr.headrow.lv4 td { background: color-mix(in srgb, var(--accent-soft) 45%, var(--surface)); }
+tr.headrow.lv3 td, tr.headrow.lv4 td { font-weight: 500; }
+td.sel-cell { width: 30px; text-align: center; padding: 3px 2px; }
+td.sel-cell input, th.sel-cell input { width: auto; }
+.selbar { position: sticky; top: 58px; z-index: 4; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; background: var(--ink); color: var(--bg); border-radius: 8px; padding: 8px 12px; margin-bottom: 10px; }
+.selbar button { background: transparent; color: var(--bg); border-color: color-mix(in srgb, var(--bg) 40%, transparent); }
+.selbar button.danger-solid { background: var(--ddt); border-color: var(--ddt); color: #fff; }
 tr.headrow td { background: var(--accent-soft); font-weight: 600; }
 tr.headrow td input { font-weight: 600; }
 tr.pick { cursor: pointer; }

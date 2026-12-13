@@ -4,6 +4,7 @@ import { boqFromGrid, costsFromGrid, readGrid, workbook } from "../io/excel";
 import { exportResources, importResources } from "../io/resourceActions";
 import { REPORTS } from "../io/reports";
 import { useStore } from "../store";
+import { BoqImportButton } from "../ui/BoqImport";
 import { downloadBlob, Head, safeName, useModel, useNotify, useUpdate } from "../ui/kit";
 
 export default function ImportExport() {
@@ -22,14 +23,6 @@ export default function ImportExport() {
     try { await fn(); } catch (e) { notify(`That file couldn't be read (${(e as Error).message || "unknown error"}).`); }
     setBusy("");
   };
-  const onBoq = (f: File) => run("boq", async () => {
-    const r = boqFromGrid(await readGrid(f));
-    if (r.error) return notify(r.error);
-    if (!r.rows.length) return notify("No BOQ rows were found under the header.");
-    update((x) => { x.items = replace ? r.rows : [...x.items, ...r.rows]; });
-    notify(`Imported ${r.rows.filter((i) => i.kind === "item").length} items and ${r.rows.filter((i) => i.kind === "heading").length} sections`);
-    location.hash = "boq";
-  });
   const onRes = (f: File) => run("res", () => importResources(f, p, update, notify));
   const onCosts = (f: File) => run("cost", async () => {
     const r = costsFromGrid(await readGrid(f), p);
@@ -59,9 +52,8 @@ export default function ImportExport() {
       <div className="cards">
         <div className="card">
           <h3>Import a client BOQ</h3>
-          <p className="muted">Excel (.xlsx) or CSV. Ledgerline finds the header row and reads Item, Description, Unit and Qty, plus Rate and a CESMM / code column if present. Rows without a unit or quantity become section headings.</p>
-          {file("imp-boq", ".xlsx,.csv,.txt", onBoq)}
-          <label className="row"><input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} /> Replace the current BOQ instead of adding to it</label>
+          <p className="muted">Excel (.xlsx) or CSV. Ledgerline finds the header row and reads Item, Description, Unit and Qty, plus Rate, Amount and a CESMM / code column if present. A preview lets you choose the head items, which carry the rolled-up total of their sub-items, and their levels.</p>
+          <div><BoqImportButton id="imp-boq" label="Choose BOQ file…" primary /></div>
         </div>
         <div className="card">
           <h3>Resource rate list</h3>

@@ -1,4 +1,4 @@
-import { lineUsage, num, round, type Calc } from "../engine/calc";
+import { headingLevel, lineUsage, num, round, type Calc } from "../engine/calc";
 import { control, ipcs, subcontractCalc, variationValue } from "../engine/commercial";
 import { addDays, cashflow, type Timeline } from "../engine/schedule";
 import { RES_TYPES, type Item, type Project } from "../engine/types";
@@ -15,14 +15,20 @@ export const REPORTS: ReportDef[] = [
     key: "priced", name: "Priced bill of quantities", group: "Tender",
     build: ({ p, c }) => {
       const d = p.settings.dec, rows: Sheet["rows"] = [], tot: number[] = [];
+      let cur = 0;
       for (const row of p.items) {
-        if (row.kind === "heading") { rows.push([row.ref, row.desc.toUpperCase(), "", null, null, null]); continue; }
+        if (row.kind === "heading") {
+          cur = headingLevel(row);
+          if (cur === 1) tot.push(rows.length);
+          rows.push([row.ref, "  ".repeat(cur - 1) + (cur === 1 ? row.desc.toUpperCase() : row.desc), "", null, null, null, r(c.sections[row.id].sell, d)]);
+          continue;
+        }
         const x = c.items[row.id];
-        rows.push([row.ref, row.desc, row.unit, r(x.qty, 3), r(x.sellRate, d), r(x.amount, d)]);
+        rows.push([row.ref, "  ".repeat(Math.max(0, cur - 1)) + row.desc, row.unit, r(x.qty, 3), r(x.sellRate, d), r(x.amount, d), null]);
       }
-      if (p.markup.prelimSpread === "separate" && c.prelimSell) rows.push(["", "Preliminaries", "sum", 1, r(c.prelimSell, d), r(c.prelimSell, d)]);
-      tot.push(rows.length); rows.push(["", "TOTAL CARRIED TO TENDER SUMMARY", "", null, null, r(c.sell, d)]);
-      return { name: "Priced BOQ", title: `${p.settings.name} — Priced bill of quantities (${p.settings.currency})`, columns: ["Item", "Description", "Unit", "Qty", "Rate", "Amount"], rows, numeric: [false, false, false, true, true, true], totalRows: tot };
+      if (p.markup.prelimSpread === "separate" && c.prelimSell) rows.push(["", "Preliminaries", "sum", 1, r(c.prelimSell, d), r(c.prelimSell, d), null]);
+      tot.push(rows.length); rows.push(["", "TOTAL CARRIED TO TENDER SUMMARY", "", null, null, r(c.sell, d), null]);
+      return { name: "Priced BOQ", title: `${p.settings.name} — Priced bill of quantities (${p.settings.currency})`, columns: ["Item", "Description", "Unit", "Qty", "Rate", "Amount", "Head / section total"], rows, numeric: [false, false, false, true, true, true, true], totalRows: tot };
     }
   },
   {
@@ -37,7 +43,7 @@ export const REPORTS: ReportDef[] = [
     key: "summary", name: "Tender summary", group: "Tender",
     build: ({ p, c }) => {
       const d = p.settings.dec;
-      const rows: Sheet["rows"] = p.items.filter((x) => x.kind === "heading").map((h) => [h.ref, h.desc, r(c.sections[h.id].cost, d), r(c.sections[h.id].sell, d)]);
+      const rows: Sheet["rows"] = p.items.filter((x) => x.kind === "heading").map((h) => [h.ref, "  ".repeat(headingLevel(h) - 1) + h.desc, r(c.sections[h.id].cost, d), r(c.sections[h.id].sell, d)]);
       if (p.markup.prelimSpread === "separate") rows.push(["", "Preliminaries", r(c.prelimCost, d), r(c.prelimSell, d)]);
       rows.push(["", "TENDER SUM", r(c.cost, d), r(c.sell, d)]);
       rows.push([], ["", "Overheads %", null, num(p.markup.oh)], ["", "Risk %", null, num(p.markup.risk)], ["", "Profit %", null, num(p.markup.profit)]);

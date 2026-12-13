@@ -116,3 +116,25 @@ describe("sample project", () => {
     expect(new Set(ev.map((x) => x.rank)).size).toBe(3);
   });
 });
+
+describe("head items roll up", () => {
+  it("totals each heading over everything until the next heading at its level or above", () => {
+    const p = sampleProject();
+    const lab = p.resources[0];
+    const mk = (qty: number) => newItem({ qty, build: [newLine(lab.id, { usage: 1 })] });
+    const sec = { id: uid(), kind: "heading" as const, ref: "X", desc: "Bill X", level: 1 };
+    const head1 = { id: uid(), kind: "heading" as const, ref: "X.1", desc: "Excavation", level: 2 };
+    const a = mk(10), b = mk(20);
+    const head2 = { id: uid(), kind: "heading" as const, ref: "X.2", desc: "Fill", level: 2 };
+    const c2 = mk(5);
+    const next = { id: uid(), kind: "heading" as const, ref: "Y", desc: "Bill Y", level: 1 };
+    const d = mk(1);
+    p.items = [sec, head1, a, b, head2, c2, next, d];
+    const c = calc(p);
+    const amt = (i: { id: string }) => c.items[i.id].amount;
+    expect(c.sections[head1.id].sell).toBeCloseTo(amt(a) + amt(b), 9);
+    expect(c.sections[head2.id].sell).toBeCloseTo(amt(c2), 9);
+    expect(c.sections[sec.id].sell).toBeCloseTo(amt(a) + amt(b) + amt(c2), 9);
+    expect(c.sections[next.id].sell).toBeCloseTo(amt(d), 9);
+  });
+});

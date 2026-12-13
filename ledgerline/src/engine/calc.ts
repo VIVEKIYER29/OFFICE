@@ -8,6 +8,7 @@ export const num = (v: NumLike | undefined | null): number => {
   const n = typeof v === "number" ? v : parseFloat(String(v).replace(/,/g, ""));
   return Number.isFinite(n) ? n : 0;
 };
+export const headingLevel = (h: { level?: number }) => Math.max(1, Math.min(4, Math.round(h.level || 1)));
 export const blank = (v: unknown) => v === "" || v == null;
 export const round = (v: number, d: number) => {
   const f = Math.pow(10, d);
@@ -138,12 +139,20 @@ export function calc(p: Project): Calc {
   let measuredCost = 0, lpCost = 0, pcSums = 0;
   let section: string | null = null;
   const sections: Calc["sections"] = {};
+  // open headings, outermost first: a heading closes every open heading at its level or deeper
+  let open: { id: string; level: number }[] = [];
+  const ancestors: Record<string, string[]> = {};
   for (const row of p.items) {
     if (row.kind === "heading") {
+      const lv = headingLevel(row);
+      open = open.filter((h) => h.level < lv);
+      open.push({ id: row.id, level: lv });
       section = row.id;
       sections[row.id] = { cost: 0, sell: 0 };
       continue;
     }
+    if (row.level) open = open.filter((h) => h.level < row.level!);
+    ancestors[row.id] = open.map((h) => h.id);
     const it = row;
     const qty = itemQty(it);
     const ct = zeroTypes();
@@ -205,9 +214,9 @@ export function calc(p: Project): Calc {
     }
     x.amount = x.qty * x.sellRate;
     sell += x.amount;
-    if (x.section && sections[x.section]) {
-      sections[x.section].cost += x.costAmt;
-      sections[x.section].sell += x.amount;
+    for (const h of ancestors[it.id] || []) {
+      sections[h].cost += x.costAmt;
+      sections[h].sell += x.amount;
     }
     if (it.flag !== "pcsum" && x.costRate > 0) {
       const k = x.sellRate / x.costRate;
