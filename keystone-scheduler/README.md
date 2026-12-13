@@ -111,6 +111,10 @@ TCPI, VAC, BEI. With no baseline assigned, the current project acts as its own b
 - Toolbar: **◀ Driving pred** / **Driving succ ▶** (Alt+← / Alt+→) jump to the activity that drives / is driven by the selected one; **◀ Back / Fwd ▶** retrace your steps; **Trace ▾** shows only the driving path back to its start or forward to its finish (✕ clears it).
 - Relationships tab: "Why it sits here" explanation, Driving badges, relationship float, start / finish / total float / status of each predecessor and successor, **Go To** buttons and **Copy list**.
 
+**View options**
+- **View ▾** shows any combination of the Activity Table, the Gantt Chart and the Activity Details panel (presets: Table + Gantt + Details, Table + Gantt, Table + Details, Gantt + Details, Table only, Gantt only). The choice is saved with the layout.
+- **Scroll Gantt to selected activity** (View ▾, on by default): clicking an activity in the table brings its bar into the Gantt window.
+
 **Project data**
 - Activity codes (hierarchical values, colours), user defined fields (text, number, cost, date, indicator, formula), activity steps with weights driving physical %, expenses with cost accounts, duration types (Fixed Duration & Units, Fixed Duration & Units/Time, Fixed Units, Fixed Units/Time), levelling priority.
 - XER import/export now includes ACTVTYPE/ACTVCODE/TASKACTV, UDFTYPE/UDFVALUE, TASKPROC (steps), PROJCOST (expenses) and ACCOUNT.

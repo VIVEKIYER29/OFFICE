@@ -118,6 +118,10 @@ export interface Layout {
   bars: { relationships: boolean; float: boolean; baseline: boolean; progress: boolean; labels: boolean; spotlight: boolean };
   /** width of the activity table pane in pixels (the divider between table and Gantt) */
   tableWidth?: number;
+  /** which parts of the Activities view are shown (P6 View > Show on Top / Bottom) */
+  panes?: { table: boolean; gantt: boolean; details: boolean };
+  /** scroll the Gantt chart to the selected activity's bar */
+  followSelection?: boolean;
   baselineCompareId?: string | null;
 }
 

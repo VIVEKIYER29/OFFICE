@@ -561,6 +561,49 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
     setTrace({ ids: new Set(ids), label: `${dir === 'back' ? 'Driving path back from' : 'Driving path forward from'} ${code} (${ids.length})` });
     pendingReveal.current = selActId;
   };
+  // ---------- view: which panes are shown, and following the selection in the Gantt ----------
+  const panes = { table: true, gantt: true, details: true, ...(layout.panes || {}) };
+  const follow = layout.followSelection !== false;
+  const setPanes = (next: { table: boolean; gantt: boolean; details: boolean }) => {
+    if (!next.table && !next.gantt) return notify('Keep the activity table or the Gantt chart on screen.', true);
+    setLayout({ panes: next });
+  };
+  const selFromGantt = useRef(false);
+  /** bring an activity's bar into the Gantt window (and its row, when the table is hidden) */
+  const showBar = (id: string, force = false) => {
+    const r = rightRef.current;
+    if (!r) return;
+    const ri = rows.findIndex((x) => x.kind === 'act' && x.act.id === id);
+    if (ri < 0) return;
+    const a = (rows[ri] as Extract<Row, { kind: 'act' }>).act;
+    const pp = ppdLive ?? layout.pixelsPerDay;
+    const s0 = a.type === 'FinishMilestone' ? a.finish : a.status === 'InProgress' ? a.actualStart : a.start;
+    const f0 = a.type === 'StartMilestone' ? a.start : a.finish;
+    if (s0 && f0) {
+      const x1 = ((toMin(s0) - range.from) / 1440) * pp;
+      const x2 = ((toMin(f0) - range.from) / 1440) * pp;
+      const inView = x1 >= r.scrollLeft + 10 && x2 <= r.scrollLeft + r.clientWidth - 60;
+      if (force || !inView) r.scrollLeft = Math.max(0, x2 - x1 > r.clientWidth - 200 ? x1 - 80 : (x1 + x2) / 2 - r.clientWidth / 2);
+    }
+    if (!leftRef.current) {
+      const top = ri * ROW;
+      if (top < r.scrollTop || top + ROW > r.scrollTop + r.clientHeight - HDR - 14) r.scrollTop = Math.max(0, top - (r.clientHeight - HDR) / 2);
+    }
+  };
+  const lastFollowed = useRef<string | null>(null);
+  useEffect(() => {
+    if (!selActId || selActId === lastFollowed.current) {
+      selFromGantt.current = false;
+      return;
+    }
+    lastFollowed.current = selActId;
+    if (selFromGantt.current) {
+      selFromGantt.current = false;
+      return;
+    }
+    if (follow && panes.gantt) showBar(selActId);
+  });
+
   // after navigation: scroll the row into view and bring its bar into the Gantt window
   useEffect(() => {
     const id = pendingReveal.current;
@@ -572,7 +615,7 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
       return;
     }
     pendingReveal.current = null;
-    const l = leftRef.current;
+    const l = leftRef.current ?? rightRef.current;
     if (l) {
       const top = ri * ROW;
       if (top < l.scrollTop || top + ROW > l.scrollTop + l.clientHeight - HDR - 14) l.scrollTop = Math.max(0, top - (l.clientHeight - HDR) / 2);
@@ -727,7 +770,7 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
     ro.observe(el);
     setPaneW(el.clientWidth);
     return () => ro.disconnect();
-  }, [project !== null]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [project !== null, layout.panes?.gantt]); // eslint-disable-line react-hooks/exhaustive-deps
   // Ctrl + mouse wheel over the Gantt zooms (passive:false so the browser page zoom is suppressed)
   useEffect(() => {
     const el = rightRef.current;
@@ -841,6 +884,25 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
         <button className="btn danger" disabled={!sel} onClick={del}>Delete</button>
         <div className="sep" />
         <MenuBtn
+          id="view"
+          label="View"
+          items={[
+            ['Table + Gantt + Details', () => setPanes({ table: true, gantt: true, details: true }), panes.table && panes.gantt && panes.details],
+            ['Table + Gantt', () => setPanes({ table: true, gantt: true, details: false }), panes.table && panes.gantt && !panes.details],
+            ['Table + Details', () => setPanes({ table: true, gantt: false, details: true }), panes.table && !panes.gantt && panes.details],
+            ['Gantt + Details', () => setPanes({ table: false, gantt: true, details: true }), !panes.table && panes.gantt && panes.details],
+            ['Table only', () => setPanes({ table: true, gantt: false, details: false }), panes.table && !panes.gantt && !panes.details],
+            ['Gantt only', () => setPanes({ table: false, gantt: true, details: false }), !panes.table && panes.gantt && !panes.details],
+            '-',
+            ['Show Activity Table', () => setPanes({ ...panes, table: !panes.table }), panes.table],
+            ['Show Gantt Chart', () => setPanes({ ...panes, gantt: !panes.gantt }), panes.gantt],
+            ['Show Activity Details', () => setPanes({ ...panes, details: !panes.details }), panes.details],
+            '-',
+            ['Scroll Gantt to selected activity', () => setLayout({ followSelection: !follow }), follow],
+            ['Show selected activity bar now', () => selActId && showBar(selActId, true)],
+          ]}
+        />
+        <MenuBtn
           id="layout"
           label="Layout"
           items={[
@@ -914,7 +976,8 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
         </span>
       </div>
       <div className="split">
-        <div className="pane-left" ref={leftRef} style={{ width: tableW }} onScroll={syncFromLeft}>
+        {panes.table && (
+        <div className={'pane-left' + (panes.gantt ? '' : ' full')} ref={leftRef} style={panes.gantt ? { width: tableW } : undefined} onScroll={syncFromLeft}>
           <div className="grid" style={{ width: gridW }}>
             <div className="hdr">
               {cols.map((c) => {
@@ -1031,7 +1094,9 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
           </div>
           <div style={{ height: ROW * 2 }} />
         </div>
-        <div className="divider" onMouseDown={startDivider} onDoubleClick={() => setLayout({ tableWidth: gridW + 2 })} title="Drag to resize the activity table and Gantt chart (double-click: fit the table)" />
+        )}
+        {panes.table && panes.gantt && <div className="divider" onMouseDown={startDivider} onDoubleClick={() => setLayout({ tableWidth: gridW + 2 })} title="Drag to resize the activity table and Gantt chart (double-click: fit the table)" />}
+        {panes.gantt && (
         <div className="pane-right" ref={rightRef} onScroll={syncFromRight}>
           <Gantt
             rows={rows}
@@ -1045,6 +1110,7 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
             spotlightUntil={spotUntil}
             selectedId={sel?.kind === 'act' ? sel.id : null}
             onSelect={(r) => {
+              selFromGantt.current = true;
               setSel(r.kind === 'act' ? { kind: 'act', id: r.act.id } : { kind: 'group', id: r.id });
               if (r.kind === 'act') setCell((c) => ({ id: r.act.id, k: c?.k ?? 'code' }));
             }}
@@ -1063,8 +1129,9 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
           />
           <div style={{ height: ROW * 2 }} />
         </div>
+        )}
       </div>
-      {selectedAct && (
+      {selectedAct && panes.details && (
         <Details
           key={selectedAct.id}
           act={selectedAct}
