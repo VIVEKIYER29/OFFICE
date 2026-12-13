@@ -247,6 +247,27 @@ export function applyEdit(input: Project, activityId: string, key: string, value
     p.assignments = onDurationChanged({ ...p, activities: p.activities }, a.id, old, a.remainingDuration);
   };
   const dd = p.dataDate;
+  /** remaining duration follows % complete: RD = OD × (100 − %) */
+  const rdFromPct = (n: number) => {
+    const old = a.remainingDuration;
+    a.remainingDuration = Math.max(0, (a.originalDuration * (100 - n)) / 100);
+    p.assignments = onDurationChanged({ ...p, activities: p.activities }, a.id, old, a.remainingDuration);
+  };
+  const autoStart = () => {
+    if (a.status === 'NotStarted') {
+      a.actualStart = a.start && a.start < dd ? a.start : dd;
+      a.status = 'InProgress';
+    }
+  };
+  /** finished = 100 % everywhere: physical %, steps, resource units and expenses all actual */
+  const markComplete = () => {
+    a.remainingDuration = 0;
+    a.physicalPercent = 100;
+    a.status = 'Completed';
+    if (a.steps?.length) a.steps = a.steps.map((st) => ({ ...st, percentComplete: 100 }));
+    p.assignments = p.assignments.map((x) => (x.activityId === a.id ? { ...x, actualUnits: x.actualUnits + x.remainingUnits, remainingUnits: 0 } : x));
+    p.expenses = (p.expenses || []).map((x) => (x.activityId === a.id ? { ...x, actualCost: x.actualCost + x.remainingCost, remainingCost: 0 } : x));
+  };
 
   switch (key) {
     case 'code': {
@@ -278,30 +299,43 @@ export function applyEdit(input: Project, activityId: string, key: string, value
       break;
     }
     case 'pct': {
+      // Activity % Complete: editable for every % complete type; remaining duration follows it
       const n = Math.max(0, Math.min(100, num(v)));
-      if (a.percentCompleteType === 'Physical') {
-        if (a.steps?.length && p.scheduleOptions.percentFromSteps !== false) throw new EditError('This activity has steps: % complete comes from its steps');
-        a.physicalPercent = n;
-        if (n > 0 && a.status === 'NotStarted') {
-          a.actualStart = a.start && a.start < dd ? a.start : dd;
-          a.status = 'InProgress';
-        }
-      } else if (a.percentCompleteType === 'Duration') {
-        if (n > 0 && a.status === 'NotStarted') {
-          a.actualStart = a.start && a.start < dd ? a.start : dd;
-          a.status = 'InProgress';
-        }
-        if (n >= 100) {
-          a.actualFinish = a.actualFinish || dd;
-          a.status = 'Completed';
-          a.remainingDuration = 0;
-        } else a.remainingDuration = (a.originalDuration * (100 - n)) / 100;
-      } else throw new EditError('Units % complete comes from actual and remaining units (Resources tab)');
+      if (a.percentCompleteType === 'Physical' && a.steps?.length && p.scheduleOptions.percentFromSteps !== false)
+        throw new EditError('This activity has steps: its % complete comes from the Steps tab');
+      if (n > 0) autoStart();
+      if (n >= 100) {
+        a.actualFinish = a.actualFinish || (a.finish && a.finish <= dd && a.actualStart && a.finish >= a.actualStart ? a.finish : dd);
+        markComplete();
+        break;
+      }
+      if (a.status === 'Completed') {
+        a.actualFinish = null;
+        a.status = 'InProgress';
+      }
+      if (a.percentCompleteType === 'Physical') a.physicalPercent = n;
+      if (a.percentCompleteType === 'Units')
+        p.assignments = p.assignments.map((x) => {
+          if (x.activityId !== a.id) return x;
+          const atc = x.actualUnits + x.remainingUnits;
+          return { ...x, actualUnits: (atc * n) / 100, remainingUnits: (atc * (100 - n)) / 100 };
+        });
+      rdFromPct(n);
       break;
     }
-    case 'physPct':
-      a.physicalPercent = Math.max(0, Math.min(100, num(v)));
+    case 'physPct': {
+      // Physical % Complete: editable once started; remaining duration follows it
+      if (a.steps?.length && p.scheduleOptions.percentFromSteps !== false) throw new EditError('This activity has steps: physical % comes from the Steps tab');
+      const n = Math.max(0, Math.min(100, num(v)));
+      if (a.status === 'Completed' && n < 100) {
+        a.actualFinish = null;
+        a.status = 'InProgress';
+      }
+      if (n > 0) autoStart();
+      a.physicalPercent = n;
+      if (a.status !== 'Completed') rdFromPct(n);
       break;
+    }
     case 'levelPri':
       a.levelingPriority = Math.max(1, Math.min(5, Math.round(num(v))));
       break;
@@ -330,9 +364,7 @@ export function applyEdit(input: Project, activityId: string, key: string, value
       } else if (v === 'Completed') {
         a.actualStart = a.actualStart || (a.start && a.start < dd ? a.start : dd);
         a.actualFinish = a.actualFinish || (a.finish && a.finish <= dd && a.finish >= a.actualStart ? a.finish : dd);
-        a.remainingDuration = 0;
-        a.physicalPercent = 100;
-        a.status = 'Completed';
+        markComplete();
       } else throw new EditError('Unknown status');
       break;
     }
@@ -438,8 +470,7 @@ export function applyEdit(input: Project, activityId: string, key: string, value
       a.actualStart = a.actualStart || a.start || d;
       if (toMin(d) < toMin(a.actualStart)) throw new EditError('Actual finish is before actual start');
       a.actualFinish = d;
-      a.remainingDuration = 0;
-      a.status = 'Completed';
+      markComplete();
       break;
     }
     case 'wbsCode':

@@ -1386,6 +1386,7 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
           setProject={setProject}
           onSelect={(id) => goTo(id)}
           requestTab={detailTab}
+          applyField={(key, value) => commitCell(selectedAct.id, key, value)}
         />
       )}
 

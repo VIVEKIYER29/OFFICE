@@ -14,6 +14,8 @@ export function Details(props: {
   onSelect: (id: string) => void;
   /** open a tab from outside (right-click → Assign) */
   requestTab?: { tab: string; n: number } | null;
+  /** apply a field edit through the engine rules (same as editing in the table; reschedules, undoable) */
+  applyField?: (key: string, value: string) => boolean;
 }) {
   const { act: a, project: p, calendars, updateAct, setProject } = props;
   const [tab, setTab] = useState<Tab>((props.requestTab?.tab as Tab) || 'general');
@@ -22,6 +24,12 @@ export function Details(props: {
   }, [props.requestTab?.n]); // eslint-disable-line react-hooks/exhaustive-deps
   const hpd = calendars.find((c) => c.id === a.calendarId)?.hoursPerDay || 8;
   const isMs = a.type === 'StartMilestone' || a.type === 'FinishMilestone';
+  const stepsDrive = !!a.steps?.length && p.scheduleOptions.percentFromSteps !== false;
+  /** edits go through the engine rules (reschedule + undo) when available */
+  const apply = (key: string, value: string) => {
+    if (props.applyField) return props.applyField(key, value);
+    return false;
+  };
   const derived = a.type === 'LevelOfEffort' || a.type === 'WBSSummary';
 
   return (
@@ -111,34 +119,52 @@ export function Details(props: {
           <div className="cols2">
             <div className="form" style={{ gridTemplateColumns: '1fr 1fr' }}>
               <label className="chk">
-                <input type="checkbox" checked={!!a.actualStart} disabled={derived} onChange={(e) => updateAct(e.target.checked ? { actualStart: a.start || p.dataDate } : { actualStart: null, actualFinish: null, remainingDuration: a.originalDuration })} />
+                <input type="checkbox" checked={!!a.actualStart} disabled={derived} onChange={(e) => apply('status', e.target.checked ? 'In Progress' : 'Not Started')} />
                 <span>Started</span>
               </label>
               <label className="chk">
-                <input type="checkbox" checked={!!a.actualFinish} disabled={derived || !a.actualStart} onChange={(e) => updateAct(e.target.checked ? { actualFinish: a.finish && a.finish <= p.dataDate ? a.finish : p.dataDate, remainingDuration: 0 } : { actualFinish: null, remainingDuration: a.originalDuration })} />
+                <input type="checkbox" checked={!!a.actualFinish} disabled={derived || !a.actualStart} onChange={(e) => apply('status', e.target.checked ? 'Completed' : 'In Progress')} />
                 <span>Finished</span>
               </label>
               <DateTime label="Actual Start" value={a.actualStart} disabled={!a.actualStart || derived} onChange={(v) => updateAct({ actualStart: v })} defTime="08:00" />
               <DateTime label="Actual Finish" value={a.actualFinish} disabled={!a.actualFinish || derived} onChange={(v) => updateAct({ actualFinish: v })} defTime="17:00" />
               <label>
                 <span>Original Duration (d)</span>
-                <input className="in" type="number" step="0.5" disabled={isMs || derived} value={toDays(a.originalDuration, hpd)} onChange={(e) => {
-                  const h = Number(e.target.value) * hpd;
-                  updateAct(a.status === 'NotStarted' ? { originalDuration: h, remainingDuration: h } : { originalDuration: h });
-                }} />
+                <NumField disabled={isMs || derived} value={toDays(a.originalDuration, hpd)} step={0.5} onCommit={(v) => apply('od', v)} />
               </label>
               <label>
                 <span>Remaining Duration (d)</span>
-                <input className="in" type="number" step="0.5" disabled={isMs || derived || a.status === 'Completed'} value={toDays(a.remainingDuration, hpd)} onChange={(e) => {
-                  const h = Number(e.target.value) * hpd;
-                  setProject((pp) => ({ ...pp, activities: pp.activities.map((x) => (x.id === a.id ? { ...x, remainingDuration: h } : x)), assignments: onDurationChanged(pp, a.id, a.remainingDuration, h) }));
-                }} />
+                <NumField disabled={isMs || derived || a.status === 'Completed'} value={toDays(a.remainingDuration, hpd)} step={0.5} onCommit={(v) => apply('rd', v)} />
               </label>
               <label>
                 <span>Physical % Complete</span>
-                <input className="in" type="number" min={0} max={100} disabled={a.percentCompleteType !== 'Physical'} value={a.physicalPercent} onChange={(e) => updateAct({ physicalPercent: Number(e.target.value) })} />
+                <NumField
+                  disabled={derived || a.status === 'NotStarted' || stepsDrive}
+                  value={String(round(a.status === 'Completed' ? 100 : a.physicalPercent || 0, 1))}
+                  min={0}
+                  max={100}
+                  title={a.status === 'NotStarted' ? 'Tick Started first' : stepsDrive ? 'Comes from the Steps tab' : 'Type a % and press Enter: remaining duration updates'}
+                  onCommit={(v) => apply('physPct', v)}
+                />
               </label>
-              <label><span>Activity % Complete</span><div className="ro">{round(percentComplete(a, p), 1)}%</div></label>
+              <label>
+                <span>Activity % Complete</span>
+                <NumField
+                  disabled={derived || a.status === 'NotStarted' || (a.percentCompleteType === 'Physical' && stepsDrive)}
+                  value={String(round(percentComplete(a, p), 1))}
+                  min={0}
+                  max={100}
+                  title={a.status === 'NotStarted' ? 'Tick Started first' : 'Type a % and press Enter: remaining duration updates; 100 % marks the activity finished'}
+                  onCommit={(v) => apply('pct', v)}
+                />
+              </label>
+              <p className="muted" style={{ gridColumn: '1 / -1', margin: 0 }}>
+                {a.status === 'NotStarted'
+                  ? 'Tick Started to enter progress.'
+                  : stepsDrive
+                    ? 'This activity has steps: % complete comes from the Steps tab.'
+                    : `Remaining Duration = Original Duration × (100 − % complete). Finished sets 100 %.`}
+              </p>
             </div>
             <div className="form" style={{ gridTemplateColumns: '1fr 1fr' }}>
               <label><span>Early Start</span><div className="ro">{fmtDate(a.earlyStart, true)}</div></label>
@@ -484,5 +510,36 @@ function UdfPanel({ a, p, updateAct }: { a: Activity; p: Project; updateAct: (pa
         );
       })}
     </div>
+  );
+}
+
+/** number box that commits on Enter / leaving the field (so each change is one undo step and one reschedule) */
+function NumField(props: { value: string; onCommit: (v: string) => void; disabled?: boolean; step?: number; min?: number; max?: number; title?: string }) {
+  const [v, setV] = useState(props.value);
+  const [focus, setFocus] = useState(false);
+  useEffect(() => {
+    if (!focus) setV(props.value);
+  }, [props.value, focus]);
+  const commit = () => {
+    if (v.trim() !== '' && v !== props.value) props.onCommit(v);
+  };
+  return (
+    <input
+      className="in"
+      type="number"
+      step={props.step ?? 1}
+      min={props.min}
+      max={props.max}
+      disabled={props.disabled}
+      title={props.title}
+      value={v}
+      onFocus={() => setFocus(true)}
+      onChange={(e) => setV(e.target.value)}
+      onBlur={() => (setFocus(false), commit())}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+        if (e.key === 'Escape') (setV(props.value), (e.target as HTMLInputElement).blur());
+      }}
+    />
   );
 }

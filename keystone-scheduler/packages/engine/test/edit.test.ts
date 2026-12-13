@@ -49,6 +49,22 @@ describe('in-place editing (P6 rules)', () => {
     expect(get(p, 'A').status).toBe('Completed');
     expect(get(p, 'A').actualFinish).toBe('2026-11-19T17:00');
   });
+  it('% complete drives remaining duration; finishing sets 100 %', () => {
+    let p = applyEdit(proj(), 'A', 'status', 'In Progress', cals);
+    p = applyEdit(p, 'A', 'physPct', '30', cals); // 5 days -> 3.5 days remaining
+    expect(get(p, 'A').physicalPercent).toBe(30);
+    expect(get(p, 'A').remainingDuration).toBeCloseTo(28, 6);
+    p.activities = p.activities.map((a) => (a.id === 'B' ? { ...a, percentCompleteType: 'Physical' } : a));
+    p = applyEdit(p, 'B', 'pct', '50', cals); // not started -> auto-started
+    expect(get(p, 'B').status).toBe('InProgress');
+    expect(get(p, 'B').physicalPercent).toBe(50);
+    expect(get(p, 'B').remainingDuration).toBe(12);
+    p.dataDate = '2026-11-20T17:00';
+    p = applyEdit(p, 'A', 'status', 'Completed', cals);
+    expect(get(p, 'A')).toMatchObject({ status: 'Completed', physicalPercent: 100, remainingDuration: 0 });
+    p = applyEdit(p, 'B', 'pct', '100', cals);
+    expect(get(p, 'B')).toMatchObject({ status: 'Completed', physicalPercent: 100, remainingDuration: 0 });
+  });
   it('predecessors typed as text replace the logic', () => {
     const p = proj();
     expect(editorInitial('preds', get(p, 'B'), p, cals)).toBe('A');
