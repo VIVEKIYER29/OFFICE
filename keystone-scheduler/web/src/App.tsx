@@ -88,7 +88,7 @@ export function App() {
       <div className="main">
         {tab === 'projects' && <ProjectsView projects={projects} calendars={calendars} reload={reloadProjects} reloadEnterprise={reloadEnterprise} open={open} currentId={projectId} notify={notify} />}
         {tab === 'activities' && projectId && (
-          <ActivitiesView key={projectId} projectId={projectId} calendars={calendars} resources={resources} notify={notify} onChanged={reloadProjects} />
+          <ActivitiesView key={projectId} projectId={projectId} calendars={calendars} resources={resources} notify={notify} onChanged={reloadProjects} navigate={(t) => setTab(t as Tab)} />
         )}
         {tab === 'resources' && <ResourcesView resources={resources} calendars={calendars} projectId={projectId} reload={reloadEnterprise} notify={notify} />}
         {tab === 'calendars' && <CalendarsView calendars={calendars} reload={reloadEnterprise} notify={notify} />}

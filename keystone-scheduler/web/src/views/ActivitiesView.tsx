@@ -58,6 +58,7 @@ import { ColumnsDialog, DEFAULT_LAYOUT, FiltersDialog, GroupSortDialog, LayoutsD
 import { CodesDialog, CostAccountsDialog, UdfDialog } from './dictionaries';
 import { excelValue, fmtDate, fmtField, money, newActivity, round, uid } from '../util';
 import { buildXlsx, downloadBytes, type Cell } from '../xlsx';
+import { Icon } from '../icons';
 
 export type Row =
   | { kind: 'group'; id: string; label: string; depth: number; start: string | null; finish: string | null; acts: Activity[]; color?: string; node?: WBSNode }
@@ -65,6 +66,8 @@ export type Row =
 
 type DialogKind =
   | null
+  | 'shortcuts'
+  | 'about'
   | 'schedule'
   | 'log'
   | 'baselines'
@@ -86,7 +89,7 @@ type DialogKind =
 const START_KEYS = new Set(['start', 'es', 'ls', 'as', 'res', 'bl1s', 'bl2s', 'bl3s', 'uls']);
 const FINISH_KEYS = new Set(['finish', 'ef', 'lf', 'af', 'ref', 'bl1f', 'bl2f', 'bl3f', 'ulf']);
 
-export function ActivitiesView(props: { projectId: string; calendars: Calendar[]; resources: Resource[]; notify: Notify; onChanged: () => void }) {
+export function ActivitiesView(props: { projectId: string; calendars: Calendar[]; resources: Resource[]; notify: Notify; onChanged: () => void; navigate?: (tab: string) => void }) {
   const { calendars, notify } = props;
   const [project, setProjectState] = useState<Project | null>(null);
   const [baselines, setBaselines] = useState<[Baseline | null, Baseline | null, Baseline | null]>([null, null, null]);
@@ -116,6 +119,10 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
   const pendingReveal = useRef<string | null>(null);
   const [dialog, setDialog] = useState<DialogKind>(null);
   const [menu, setMenu] = useState<string | null>(null);
+  /** P6 menu bar / toolbar drop-down that is open, with its screen position */
+  const [topMenu, setTopMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const fitScrollTo = useRef<string | null>(null);
   const [log, setLog] = useState<LogEntry[]>([]);
   const [saving, setSaving] = useState(false);
   const [levelResult, setLevelResult] = useState<null | { delayed: { id: string; code: string; days: number }[]; overAllocated: { resource: string; day: string; demand: number; limit: number }[] }>(null);
@@ -423,6 +430,12 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
       if (e.key === 'F9') {
         e.preventDefault();
         setDialog('schedule');
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'f' || e.key === 'F') && !dialog) {
+        e.preventDefault();
+        searchRef.current?.focus();
+        searchRef.current?.select();
         return;
       }
       if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || dialog || editing) return;
@@ -947,6 +960,13 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
     const a = zoomAnchor.current;
     const el = rightRef.current;
     if (!el) return;
+    if (fitScrollTo.current) {
+      // Zoom to Fit: start of the project at the left edge
+      el.scrollLeft = Math.max(0, ((toMin(fitScrollTo.current) - range.from) / 1440) * effPpd - 15);
+      fitScrollTo.current = null;
+      pendingShift.current = 0;
+      return;
+    }
     if (!a) {
       // time was added on the left: keep the same dates in view
       if (pendingShift.current) {
@@ -1039,149 +1059,291 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
     if (!el || !iso) return;
     el.scrollLeft = Math.max(0, ((toMin(iso) - range.from) / 1440) * ppd - 60);
   };
-  const MenuBtn = (p2: { id: string; label: string; items: ([string, () => void, boolean?] | '-')[] }) => (
-    <div className="menu" onClick={(e) => e.stopPropagation()}>
-      <button className={'btn' + (menu === p2.id ? ' on' : '')} onClick={() => setMenu(menu === p2.id ? null : p2.id)}>{p2.label} ▾</button>
-      {menu === p2.id && (
-        <div className="dropdown">
-          {p2.items.map((it, i) =>
-            it === '-' ? (
-              <div key={i} className="sep" />
-            ) : (
-              <button key={i} onClick={() => (setMenu(null), it[1]())}>
-                {it[2] !== undefined ? <span className="tick">{it[2] ? '✔' : ''}</span> : null}
-                {it[0]}
-              </button>
-            ),
-          )}
-        </div>
-      )}
-    </div>
-  );
+
   const bars = layout.bars;
   const setBar = (k: keyof Layout['bars']) => setLayout({ bars: { ...bars, [k]: !bars[k] } });
+  const nav = (tab: string) => props.navigate?.(tab);
+  const exportXer = () => (window.location.href = `/api/projects/${project.id}/export/xer`);
+  const zoomToFit = () => {
+    const el = rightRef.current;
+    const from = project.activities.reduce((m, a) => (a.start && a.start < m ? a.start : m), project.plannedStart || project.dataDate);
+    const to = project.scheduledFinish || project.dataDate;
+    if (!el || !from || !to) return;
+    const days = Math.max(7, (toMin(to) - toMin(from)) / 1440 + 4);
+    fitScrollTo.current = from;
+    zoomAnchor.current = null;
+    setLayout({ pixelsPerDay: Math.max(MIN_PPD, Math.min(MAX_PPD, (el.clientWidth - 30) / days)) });
+  };
+  const paneSet = (t: boolean, g: boolean, d: boolean) => setPanes({ table: t, gantt: g, details: d });
+  const layoutItems: CtxItem[] = [
+    { icon: '▦', label: 'Open / Save Layouts…', action: () => setDialog('layouts') },
+    { icon: '▥', label: 'Columns…', action: () => setDialog('columns') },
+    { label: 'New formula column…', action: () => setDialog('newFormula') },
+    { icon: '⇅', label: 'Group and Sort…', action: () => setDialog('groupsort') },
+    { icon: '⏷', label: 'Filters…', action: () => setDialog('filters') },
+    { icon: 'A', label: 'Table Font and Row…', action: () => setDialog('font') },
+    { icon: '#', label: 'Line Numbers', tick: !!layout.lineNumbers, action: () => setLayout({ lineNumbers: !layout.lineNumbers }) },
+  ];
+  const barItems: CtxItem[] = [
+    { label: 'Relationship lines', tick: bars.relationships, action: () => setBar('relationships') },
+    { label: 'Baseline bars', tick: bars.baseline, action: () => setBar('baseline') },
+    { label: 'Float bars', tick: bars.float, action: () => setBar('float') },
+    { label: '% complete bars', tick: bars.progress, action: () => setBar('progress') },
+    { label: 'Bar labels', tick: bars.labels, action: () => setBar('labels') },
+    { label: 'Progress spotlight', tick: bars.spotlight, action: () => setBar('spotlight') },
+  ];
+  const timescaleItems: CtxItem[] = [
+    ...PRESETS.map(([v, l]) => ({ label: l, tick: Math.abs(v - ppd) < 1e-6, action: () => zoomBy(v / ppd) })),
+    '-',
+    { label: 'Zoom In', action: () => zoomBy(1.5) },
+    { label: 'Zoom Out', action: () => zoomBy(1 / 1.5) },
+    { label: 'Zoom to Fit (whole project)', action: zoomToFit },
+    { label: 'Go to Data Date', action: () => goToDate(project.dataDate) },
+  ];
+  const traceItems: CtxItem[] = [
+    { label: 'Trace driving path back (to start)', disabled: !selActId, action: () => startTrace('back') },
+    { label: 'Trace driving path forward (to finish)', disabled: !selActId, action: () => startTrace('forward') },
+    { label: 'Clear trace', disabled: !trace, action: () => setTrace(null) },
+  ];
+  const scheduleItems: CtxItem[] = [
+    { icon: '⏱', label: 'Schedule…', key: 'F9', action: () => setDialog('schedule') },
+    { label: 'Level Resources…', action: () => setDialog('level') },
+    { label: 'Update Progress…', action: () => setDialog('progress') },
+    { label: 'Store Period Performance…', action: () => setDialog('period') },
+    { label: 'Schedule Log', action: () => setDialog('log') },
+  ];
+  const menus: Record<string, CtxItem[]> = {
+    File: [
+      { label: 'New Project…', action: () => nav('projects') },
+      { label: 'Open Project…', action: () => nav('projects') },
+      { label: 'Close Project', action: () => nav('projects') },
+      '-',
+      { label: 'Import XER…', action: () => nav('projects') },
+      { label: 'Export XER', action: exportXer },
+      { icon: '▤', label: 'Export to Excel', action: exportExcel },
+      '-',
+      { label: 'Print Preview', action: () => window.print() },
+      { icon: '⎙', label: 'Print…', key: 'Ctrl+P', action: () => window.print() },
+    ],
+    Edit: [
+      { icon: '↶', label: 'Undo', key: 'Ctrl+Z', disabled: !undoStack.current.length, action: undo },
+      { icon: '↷', label: 'Redo', key: 'Ctrl+Y', disabled: !redoStack.current.length, action: redo },
+      '-',
+      { icon: '✂', label: 'Cut', key: 'Ctrl+X', disabled: !selIds.length, action: () => doCopy(true) },
+      { icon: '⧉', label: 'Copy', key: 'Ctrl+C', disabled: !selIds.length, action: () => doCopy(false) },
+      { icon: '📋', label: 'Paste', key: 'Ctrl+V', disabled: !clip.current, action: doPaste },
+      { icon: '⇩', label: 'Fill Down', key: 'Ctrl+E', disabled: selIds.length < 2, action: fillDown },
+      '-',
+      { icon: '✚', label: 'Add Activity', key: 'Ins', action: addActivity },
+      { label: 'Add WBS', action: addWbs },
+      { icon: '✖', label: 'Delete', key: 'Del', disabled: !sel, danger: true, action: del },
+      { label: 'Dissolve', disabled: !selIds.length, action: dissolve },
+      { label: 'Renumber Activity IDs…', disabled: !project.activities.length, action: () => setDialog('renumber') },
+      '-',
+      { label: 'Promote', key: 'Alt+Shift+←', disabled: !sel, action: () => levelMove('promote') },
+      { label: 'Demote', key: 'Alt+Shift+→', disabled: !sel, action: () => levelMove('demote') },
+      { label: 'Move WBS Up', key: 'Alt+Shift+↑', disabled: sel?.kind !== 'group', action: () => levelMove('up') },
+      { label: 'Move WBS Down', key: 'Alt+Shift+↓', disabled: sel?.kind !== 'group', action: () => levelMove('down') },
+      '-',
+      { icon: '🔗', label: 'Link Activities', disabled: selIds.length < 2, action: linkSel },
+      { icon: '⛓', label: 'Unlink Activities', disabled: selIds.length < 2, action: unlinkSel },
+      '-',
+      { label: 'Find…', key: 'Ctrl+F', action: () => searchRef.current?.focus() },
+    ],
+    View: [
+      { label: 'Table + Gantt + Details', tick: panes.table && panes.gantt && panes.details, action: () => paneSet(true, true, true) },
+      { label: 'Table + Gantt', tick: panes.table && panes.gantt && !panes.details, action: () => paneSet(true, true, false) },
+      { label: 'Table + Details', tick: panes.table && !panes.gantt && panes.details, action: () => paneSet(true, false, true) },
+      { label: 'Gantt + Details', tick: !panes.table && panes.gantt && panes.details, action: () => paneSet(false, true, true) },
+      { label: 'Table only', tick: panes.table && !panes.gantt && !panes.details, action: () => paneSet(true, false, false) },
+      { label: 'Gantt only', tick: !panes.table && panes.gantt && !panes.details, action: () => paneSet(false, true, false) },
+      '-',
+      { label: 'Show Activity Table', tick: panes.table, action: () => setPanes({ ...panes, table: !panes.table }) },
+      { label: 'Show Gantt Chart', tick: panes.gantt, action: () => setPanes({ ...panes, gantt: !panes.gantt }) },
+      { label: 'Show Activity Details', tick: panes.details, action: () => setPanes({ ...panes, details: !panes.details }) },
+      '-',
+      { label: 'Layout', sub: layoutItems },
+      { label: 'Bars', sub: barItems },
+      { label: 'Timescale', sub: timescaleItems },
+      '-',
+      { icon: '⊞', label: 'Expand All', action: () => setCollapsed(new Set()) },
+      { icon: '⊟', label: 'Collapse All', action: collapseAll },
+      { label: 'Collapse To', sub: [1, 2, 3, 4, 5].map((n) => ({ label: `Level ${n}`, action: () => collapseTo(n) })) },
+      '-',
+      { label: 'Scroll Gantt to selected activity', tick: follow, action: () => setLayout({ followSelection: !follow }) },
+      { label: 'Show selected activity bar now', disabled: !selActId, action: () => selActId && showBar(selActId, true) },
+      { label: 'Spotlight', tick: bars.spotlight, action: () => setBar('spotlight') },
+    ],
+    Project: [
+      { label: 'Project Details…', action: () => setDialog('project') },
+      { label: 'Baselines…', action: () => setDialog('baselines') },
+      '-',
+      ...scheduleItems,
+      '-',
+      { label: 'Go to Driving Predecessor', key: 'Alt+←', disabled: !selActId, action: () => goDriving('pred') },
+      { label: 'Go to Driving Successor', key: 'Alt+→', disabled: !selActId, action: () => goDriving('succ') },
+      { label: 'Trace Logic', sub: traceItems },
+      { label: 'Back', disabled: !navBack.current.length, action: goBack },
+      { label: 'Forward', disabled: !navFwd.current.length, action: goFwd },
+    ],
+    Enterprise: [
+      { label: 'Projects', action: () => nav('projects') },
+      { label: 'Resources', action: () => nav('resources') },
+      { label: 'Calendars', action: () => nav('calendars') },
+      '-',
+      { label: 'Activity Codes…', action: () => setDialog('codes') },
+      { label: 'User Defined Fields…', action: () => setDialog('udfs') },
+      { label: 'Cost Accounts…', action: () => setDialog('accounts') },
+    ],
+    Tools: [
+      ...scheduleItems,
+      '-',
+      { label: 'Earned Value', action: () => nav('evm') },
+      { label: 'Reports (Claim Digger, Windows Analysis…)', action: () => nav('reports') },
+      '-',
+      { label: 'Renumber Activity IDs…', disabled: !project.activities.length, action: () => setDialog('renumber') },
+    ],
+    Admin: [
+      { label: 'Project Defaults & Settings…', action: () => setDialog('project') },
+      { label: 'Scheduling Options…', key: 'F9', action: () => setDialog('schedule') },
+      { label: 'Table Font and Row…', action: () => setDialog('font') },
+      { label: 'Calendars', action: () => nav('calendars') },
+    ],
+    Help: [
+      { label: 'Keyboard Shortcuts', action: () => setDialog('shortcuts') },
+      { label: 'About Keystone Scheduler', action: () => setDialog('about') },
+    ],
+    layoutDrop: layoutItems,
+    barsDrop: barItems,
+    timescaleDrop: timescaleItems,
+    traceDrop: traceItems,
+    previewDrop: [
+      { label: 'Print Preview', action: () => window.print() },
+      { label: 'Export to Excel', action: exportExcel },
+      { label: 'Export XER', action: exportXer },
+    ],
+  };
+  const openTop = (id: string, el: HTMLElement, hover = false) => {
+    if (!hover && topMenu?.id === id) return setTopMenu(null);
+    const r = el.getBoundingClientRect();
+    setTopMenu({ id, x: r.left, y: r.bottom + 1 });
+  };
+  type IB = { icon: string; title: string; action?: () => void; on?: boolean; disabled?: boolean; drop?: string };
+  const ICONBAR: IB[][] = [
+    [
+      { icon: 'print', title: 'Print (Ctrl+P)', action: () => window.print() },
+      { icon: 'preview', title: 'Print Preview / Export', drop: 'previewDrop' },
+    ],
+    [
+      { icon: 'table', title: 'Activity Table', on: panes.table, action: () => setPanes({ ...panes, table: !panes.table }) },
+      { icon: 'gantt', title: 'Gantt Chart', on: panes.gantt, action: () => setPanes({ ...panes, gantt: !panes.gantt }) },
+      { icon: 'network', title: 'Activity Network (not available yet)', disabled: true },
+      { icon: 'trace', title: 'Trace Logic', on: !!trace, drop: 'traceDrop' },
+      { icon: 'usage', title: 'Activity Usage Profile – Earned Value curves', action: () => nav('evm') },
+    ],
+    [
+      { icon: 'details', title: 'Activity Details', on: panes.details, action: () => setPanes({ ...panes, details: !panes.details }) },
+      { icon: 'bars', title: 'Bars', drop: 'barsDrop' },
+      { icon: 'columns', title: 'Columns', action: () => setDialog('columns') },
+      { icon: 'timescale', title: 'Timescale', drop: 'timescaleDrop' },
+      { icon: 'filter', title: activeFilters ? `Filters (${activeFilters} active)` : 'Filters', on: !!activeFilters, action: () => setDialog('filters') },
+      { icon: 'groupsort', title: 'Group and Sort', action: () => setDialog('groupsort') },
+      { icon: 'hash', title: 'Line Numbers', on: !!layout.lineNumbers, action: () => setLayout({ lineNumbers: !layout.lineNumbers }) },
+      { icon: 'layouts', title: 'Layout', drop: 'layoutDrop' },
+    ],
+    [
+      { icon: 'schedule', title: 'Schedule (F9)', action: () => setDialog('schedule') },
+      { icon: 'level', title: 'Level Resources', action: () => setDialog('level') },
+      { icon: 'progress', title: 'Update Progress', action: () => setDialog('progress') },
+      { icon: 'period', title: 'Store Period Performance', action: () => setDialog('period') },
+      { icon: 'baseline', title: 'Baselines', action: () => setDialog('baselines') },
+      { icon: 'resources', title: 'Assign Resources', disabled: !selActId, action: () => openDetailTab('resources') },
+      { icon: 'relationships', title: 'Assign Predecessors / Successors', disabled: !selActId, action: () => openDetailTab('relationships') },
+      { icon: 'codes', title: 'Activity Codes', action: () => setDialog('codes') },
+      { icon: 'notebook', title: 'Notebook (activity notes)', disabled: !selActId, action: () => openDetailTab('notes') },
+    ],
+    [
+      { icon: 'zoomIn', title: 'Zoom In', action: () => zoomBy(1.5) },
+      { icon: 'zoomOut', title: 'Zoom Out', action: () => zoomBy(1 / 1.5) },
+      { icon: 'zoomFit', title: 'Zoom to Fit (whole project)', action: zoomToFit },
+      { icon: 'dataDate', title: 'Go to Data Date', action: () => goToDate(project.dataDate) },
+      { icon: 'expand', title: 'Expand All', action: () => setCollapsed(new Set()) },
+      { icon: 'collapse', title: 'Collapse All', action: collapseAll },
+      { icon: 'spotlight', title: 'Spotlight – work due before the next period', on: bars.spotlight, action: () => setBar('spotlight') },
+      { icon: 'excel', title: 'Export to Excel', action: exportExcel },
+      { icon: 'help', title: 'Help – keyboard shortcuts', action: () => setDialog('shortcuts') },
+    ],
+    [
+      { icon: 'undo', title: `Undo (Ctrl+Z)${undoStack.current.length ? ` – ${undoStack.current.length} step(s)` : ''}`, disabled: !undoStack.current.length, action: undo },
+      { icon: 'redo', title: 'Redo (Ctrl+Y)', disabled: !redoStack.current.length, action: redo },
+      { icon: 'addAct', title: 'Add Activity (Ins)', action: addActivity },
+      { icon: 'addWbs', title: 'Add WBS', action: addWbs },
+      { icon: 'del', title: 'Delete (Del)', disabled: !sel, action: del },
+      { icon: 'cut', title: 'Cut (Ctrl+X)', disabled: !selIds.length, action: () => doCopy(true) },
+      { icon: 'copy', title: 'Copy (Ctrl+C)', disabled: !selIds.length, action: () => doCopy(false) },
+      { icon: 'paste', title: 'Paste (Ctrl+V)', disabled: !clip.current, action: doPaste },
+    ],
+    [
+      { icon: 'promote', title: 'Promote – up one level (Alt+Shift+←)', disabled: !sel, action: () => levelMove('promote') },
+      { icon: 'demote', title: 'Demote – down one level (Alt+Shift+→)', disabled: !sel, action: () => levelMove('demote') },
+      { icon: 'moveUp', title: 'Move WBS up (Alt+Shift+↑)', disabled: sel?.kind !== 'group', action: () => levelMove('up') },
+      { icon: 'moveDown', title: 'Move WBS down (Alt+Shift+↓)', disabled: sel?.kind !== 'group', action: () => levelMove('down') },
+    ],
+    [
+      { icon: 'back', title: 'Back', disabled: !navBack.current.length, action: goBack },
+      { icon: 'fwd', title: 'Forward', disabled: !navFwd.current.length, action: goFwd },
+      { icon: 'drivPred', title: 'Go to Driving Predecessor (Alt+←)', disabled: !selActId, action: () => goDriving('pred') },
+      { icon: 'drivSucc', title: 'Go to Driving Successor (Alt+→)', disabled: !selActId, action: () => goDriving('succ') },
+    ],
+  ];
 
   return (
     <div className="workspace" style={{ ['--row' as string]: `${layout.rowHeight ?? 24}px`, ['--grid-font' as string]: `${layout.fontSize ?? 12}px` } as React.CSSProperties}>
-      <div className="toolbar">
-        <button className="btn primary" onClick={() => setDialog('schedule')}>Schedule<span className="kbd" style={{ color: '#dbe7f5', borderColor: '#7aa6d6' }}>F9</span></button>
-        <MenuBtn
-          id="tools"
-          label="Tools"
-          items={[
-            ['Schedule… (F9)', () => setDialog('schedule')],
-            ['Level Resources…', () => setDialog('level')],
-            ['Update Progress…', () => setDialog('progress')],
-            ['Store Period Performance…', () => setDialog('period')],
-            '-',
-            ['Schedule Log', () => setDialog('log')],
-          ]}
-        />
-        <div className="sep" />
-        <button className="btn" onClick={undo} disabled={!undoStack.current.length} title={`Undo (Ctrl+Z)${undoStack.current.length ? ` – ${undoStack.current.length} step(s)` : ''}`}>↶ Undo</button>
-        <button className="btn" onClick={redo} disabled={!redoStack.current.length} title="Redo (Ctrl+Y)">↷ Redo</button>
-        <div className="sep" />
-        <button className="btn" onClick={addActivity}>+ Activity<span className="kbd">Ins</span></button>
-        <button className="btn" onClick={addWbs}>+ WBS</button>
-        <button className="btn danger" disabled={!sel} onClick={del}>Delete</button>
-        <span className="lvl" title="Change the level of the selected WBS element or activity">
-          <button className="btn" disabled={!sel} onClick={() => levelMove('promote')} title="Promote: move up one level, e.g. level 2 → 1 (Alt+Shift+←)">⇤</button>
-          <button className="btn" disabled={!sel} onClick={() => levelMove('demote')} title="Demote: move down one level, e.g. level 1 → 2, under the WBS above (Alt+Shift+→)">⇥</button>
-          <button className="btn" disabled={sel?.kind !== 'group'} onClick={() => levelMove('up')} title="Move the WBS element up within its level (Alt+Shift+↑)">▲</button>
-          <button className="btn" disabled={sel?.kind !== 'group'} onClick={() => levelMove('down')} title="Move the WBS element down within its level (Alt+Shift+↓)">▼</button>
+      <div className="menubar" onMouseDown={(e) => e.stopPropagation()}>
+        {TOP_MENUS.map((m) => (
+          <button
+            key={m}
+            className={'mb' + (topMenu?.id === m ? ' on' : '')}
+            onClick={(e) => openTop(m, e.currentTarget)}
+            onMouseEnter={(e) => topMenu && TOP_MENUS.includes(topMenu.id) && topMenu.id !== m && openTop(m, e.currentTarget, true)}
+          >
+            <u>{m[0]}</u>
+            {m.slice(1)}
+          </button>
+        ))}
+        <div className="grow" />
+        <input ref={searchRef} className="in" placeholder="Find activity… (Ctrl+F)" value={search} onChange={(e) => setSearch(e.target.value)} style={{ width: 160 }} />
+        <select className="in" title="Timescale – or drag the Gantt date header, or Ctrl + mouse wheel" value={PRESETS.find(([v]) => Math.abs(v - ppd) < 1e-6)?.[0] ?? ''} onChange={(e) => e.target.value && zoomBy(Number(e.target.value) / ppd)}>
+          <option value="" disabled>{scale.name} (custom)</option>
+          {PRESETS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+        </select>
+        <span className="muted">
+          DD {fmtDate(project.dataDate)} · Finish {fmtDate(project.scheduledFinish)}{project.leveled ? ' · levelled' : ''} · {rows.filter((r) => r.kind === 'act').length}/{project.activities.length} shown {saving ? '· saving…' : ''}
         </span>
-        <div className="sep" />
-        <MenuBtn
-          id="view"
-          label="View"
-          items={[
-            ['Table + Gantt + Details', () => setPanes({ table: true, gantt: true, details: true }), panes.table && panes.gantt && panes.details],
-            ['Table + Gantt', () => setPanes({ table: true, gantt: true, details: false }), panes.table && panes.gantt && !panes.details],
-            ['Table + Details', () => setPanes({ table: true, gantt: false, details: true }), panes.table && !panes.gantt && panes.details],
-            ['Gantt + Details', () => setPanes({ table: false, gantt: true, details: true }), !panes.table && panes.gantt && panes.details],
-            ['Table only', () => setPanes({ table: true, gantt: false, details: false }), panes.table && !panes.gantt && !panes.details],
-            ['Gantt only', () => setPanes({ table: false, gantt: true, details: false }), !panes.table && panes.gantt && !panes.details],
-            '-',
-            ['Show Activity Table', () => setPanes({ ...panes, table: !panes.table }), panes.table],
-            ['Show Gantt Chart', () => setPanes({ ...panes, gantt: !panes.gantt }), panes.gantt],
-            ['Show Activity Details', () => setPanes({ ...panes, details: !panes.details }), panes.details],
-            '-',
-            ['Scroll Gantt to selected activity', () => setLayout({ followSelection: !follow }), follow],
-            ['Show selected activity bar now', () => selActId && showBar(selActId, true)],
-          ]}
-        />
-        <MenuBtn
-          id="layout"
-          label="Layout"
-          items={[
-            ['Open / Save Layouts…', () => setDialog('layouts')],
-            ['Columns…', () => setDialog('columns')],
-            ['New formula column…', () => setDialog('newFormula')],
-            ['Group and Sort…', () => setDialog('groupsort')],
-            ['Filters…', () => setDialog('filters')],
-            '-',
-            ['Relationship lines', () => setBar('relationships'), bars.relationships],
-            ['Baseline bars', () => setBar('baseline'), bars.baseline],
-            ['Float bars', () => setBar('float'), bars.float],
-            ['% complete bars', () => setBar('progress'), bars.progress],
-            ['Bar labels', () => setBar('labels'), bars.labels],
-            ['Progress spotlight', () => setBar('spotlight'), bars.spotlight],
-            '-',
-            ['Expand all', () => setCollapsed(new Set())],
-            ['Collapse all', () => setCollapsed(new Set(rows.filter((r) => r.kind === 'group').map((r) => (r as Extract<Row, { kind: 'group' }>).id)))],
-          ]}
-        />
-        <button className={'btn' + (activeFilters ? ' on' : '')} onClick={() => setDialog('filters')}>Filters{activeFilters ? ` (${activeFilters})` : ''}</button>
-        <div className="sep" />
-        <button className="btn" onClick={goBack} disabled={!navBack.current.length} title="Back to the previous activity">◀ Back</button>
-        <button className="btn" onClick={goFwd} disabled={!navFwd.current.length} title="Forward">Fwd ▶</button>
-        <button className="btn" onClick={() => goDriving('pred')} disabled={!selActId} title="Go to the driving predecessor (Alt+←)">◀ Driving pred</button>
-        <button className="btn" onClick={() => goDriving('succ')} disabled={!selActId} title="Go to the driving successor (Alt+→)">Driving succ ▶</button>
-        <MenuBtn
-          id="trace"
-          label="Trace"
-          items={[
-            ['Trace driving path back (to start)', () => startTrace('back')],
-            ['Trace driving path forward (to finish)', () => startTrace('forward')],
-            ...(trace ? (['-', ['Clear trace', () => setTrace(null)]] as ('-' | [string, () => void])[]) : []),
-          ]}
-        />
+      </div>
+      <div className="iconbar" onMouseDown={(e) => e.stopPropagation()}>
+        {ICONBAR.map((grp, gi) => (
+          <div className="ig" key={gi}>
+            {grp.map((b) => (
+              <button
+                key={b.icon + b.title}
+                className={'ib' + (b.on ? ' on' : '') + (b.drop ? ' drop' : '') + (topMenu?.id === b.drop ? ' open' : '')}
+                disabled={b.disabled}
+                title={b.title}
+                aria-label={b.title}
+                onClick={(e) => (b.drop ? openTop(b.drop, e.currentTarget) : (setTopMenu(null), b.action?.()))}
+              >
+                <Icon name={b.icon} />
+                {b.drop && <span className="caret">▾</span>}
+              </button>
+            ))}
+          </div>
+        ))}
         {trace && (
           <button className="btn on" onClick={() => setTrace(null)} title="Show all activities again">
             {trace.label} ✕
           </button>
         )}
-        <MenuBtn
-          id="project"
-          label="Project"
-          items={[
-            ['Project Details…', () => setDialog('project')],
-            ['Baselines…', () => setDialog('baselines')],
-            ['Activity Codes…', () => setDialog('codes')],
-            ['User Defined Fields…', () => setDialog('udfs')],
-            ['Cost Accounts…', () => setDialog('accounts')],
-            '-',
-            ['Export to Excel (current layout)', exportExcel],
-            ['Print…', () => window.print()],
-          ]}
-        />
-        <div className="sep" />
-        <input className="in" placeholder="Find activity…" value={search} onChange={(e) => setSearch(e.target.value)} style={{ width: 140 }} />
-        <div className="zoom" title="Timescale: drag the Gantt date header left/right to zoom, or Ctrl + mouse wheel">
-          <button className="btn" onClick={() => zoomBy(1 / 1.5)} title="Zoom out">−</button>
-          <select className="in" value={PRESETS.find(([v]) => Math.abs(v - ppd) < 1e-6)?.[0] ?? ''} onChange={(e) => e.target.value && zoomBy(Number(e.target.value) / ppd)}>
-            <option value="" disabled>{scale.name} (custom)</option>
-            {PRESETS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-          </select>
-          <button className="btn" onClick={() => zoomBy(1.5)} title="Zoom in">+</button>
-          <button className="btn" onClick={() => goToDate(project.dataDate)} title="Scroll the Gantt to the data date">DD</button>
-        </div>
-        <button className={'btn' + (bars.spotlight ? ' on' : '')} onClick={() => setBar('spotlight')} title="Highlight work due before the next period">Spotlight</button>
-        <button className="btn" onClick={exportExcel} title="Export the activity table to Excel">Excel</button>
-        <div className="grow" />
-        <span className="muted">
-          DD {fmtDate(project.dataDate)} · Finish {fmtDate(project.scheduledFinish)}{project.leveled ? ' · levelled' : ''} · {rows.filter((r) => r.kind === 'act').length}/{project.activities.length} shown {saving ? '· saving…' : ''}
-        </span>
       </div>
       <div className="split">
         {panes.table && (
@@ -1390,6 +1552,26 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
         />
       )}
 
+      {topMenu && menus[topMenu.id] && (
+        <ContextMenu key={topMenu.id} x={topMenu.x} y={topMenu.y} items={menus[topMenu.id]} onClose={() => setTopMenu(null)} />
+      )}
+      {dialog === 'shortcuts' && (
+        <Modal title="Keyboard Shortcuts" width={560} onClose={() => setDialog(null)}>
+          <table className="dt">
+            <tbody>
+              {SHORTCUTS.map(([k, d]) => (
+                <tr key={k}><td style={{ whiteSpace: 'nowrap' }}><b>{k}</b></td><td>{d}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        </Modal>
+      )}
+      {dialog === 'about' && (
+        <Modal title="About Keystone Scheduler" width={440} onClose={() => setDialog(null)}>
+          <p>Keystone Scheduler – CPM scheduling that follows Primavera P6 rules for dates, float, constraints, progress, resources, EVM and XER.</p>
+          <p className="muted">Open source, kept in the OFFICE repository (keystone-scheduler branch).</p>
+        </Modal>
+      )}
       {ctxMenu && (
         <ContextMenu
           x={ctxMenu.x}
@@ -1682,6 +1864,23 @@ function LevelDialog(props: {
 export { money };
 
 // ---------------------------------------------------------------- right-click menu
+const TOP_MENUS = ['File', 'Edit', 'View', 'Project', 'Enterprise', 'Tools', 'Admin', 'Help'];
+const SHORTCUTS: [string, string][] = [
+  ['F9', 'Schedule'],
+  ['Ins', 'Add activity'],
+  ['Del', 'Delete selected'],
+  ['Ctrl+Z / Ctrl+Y', 'Undo / Redo'],
+  ['Ctrl+X / C / V', 'Cut / Copy / Paste activities'],
+  ['Ctrl+E', 'Fill down'],
+  ['Ctrl+F', 'Find activity'],
+  ['F2 or type', 'Edit the selected cell'],
+  ['Alt+← / Alt+→', 'Go to driving predecessor / successor'],
+  ['Alt+Shift+← / →', 'Promote / demote WBS or activity'],
+  ['Alt+Shift+↑ / ↓', 'Move WBS up / down'],
+  ['Ctrl + mouse wheel', 'Zoom the Gantt timescale'],
+  ['Drag the date header', 'Zoom the Gantt timescale'],
+  ['Right-click', 'Activity menu'],
+];
 type CtxItem = { icon?: string; label: string; key?: string; disabled?: boolean; tick?: boolean; danger?: boolean; action?: () => void; sub?: CtxItem[] } | '-';
 function ContextMenu(props: { x: number; y: number; items: CtxItem[]; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);

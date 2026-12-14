@@ -266,3 +266,20 @@ tr.driving-row td { background: #fff7ee; }
 /* ---------- line numbers, font / row size ---------- */
 .grid .ln, .grid .hdr .ln { justify-content: flex-end; color: var(--muted); background: #f3f5f8; font-variant-numeric: tabular-nums; flex: none; }
 .workspace .grid { font-size: var(--grid-font, 12px); }
+
+/* ---- P6-style menu bar and icon toolbar ---- */
+.menubar { display: flex; align-items: center; gap: 0; padding: 0 6px; background: #f4f5f7; border-bottom: 1px solid var(--line); height: 30px; flex: none; font-size: 13px; }
+.menubar .mb { border: 0; background: none; padding: 3px 9px; font: inherit; color: #1d2430; cursor: default; border-radius: 2px; }
+.menubar .mb u { text-decoration: underline; }
+.menubar .mb:hover, .menubar .mb.on { background: #dde6f2; }
+.menubar .muted { font-size: 12px; padding-right: 4px; }
+.iconbar { display: flex; align-items: center; gap: 2px; padding: 3px 6px; background: #fbfbfc; border-bottom: 1px solid var(--line); flex: none; flex-wrap: wrap; row-gap: 3px; }
+.iconbar .ig { display: flex; align-items: center; gap: 1px; padding-right: 5px; margin-right: 3px; border-right: 1px solid #d5d9e0; }
+.iconbar .ib { display: inline-flex; align-items: center; gap: 1px; height: 26px; min-width: 26px; padding: 0 4px; justify-content: center; border: 1px solid transparent; background: none; border-radius: 3px; cursor: pointer; }
+.iconbar .ib:hover:not(:disabled) { background: #e8eef7; border-color: #b9c9df; }
+.iconbar .ib.on { background: #d6e4f5; border-color: #8fb0d9; }
+.iconbar .ib.open { background: #d6e4f5; }
+.iconbar .ib:disabled { opacity: .35; cursor: default; }
+.iconbar .ib .caret { font-size: 9px; color: #4a5262; }
+.menubar .in { height: 24px; margin-right: 6px; font-size: 12px; }
+@media print { .menubar, .iconbar { display: none; } }

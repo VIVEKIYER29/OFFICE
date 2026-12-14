@@ -59,8 +59,13 @@ describe('in-place editing (P6 rules)', () => {
     expect(get(p, 'B').status).toBe('InProgress');
     expect(get(p, 'B').physicalPercent).toBe(50);
     expect(get(p, 'B').remainingDuration).toBe(12);
+    // units follow % complete: 80 h at completion, 30 % -> 24 actual / 56 remaining
+    p.assignments = [{ id: 'x1', activityId: 'A', resourceId: 'R', budgetedUnits: 80, actualUnits: 0, remainingUnits: 80, pricePerUnit: 10 }];
+    p = applyEdit(p, 'A', 'physPct', '30', cals);
+    expect(p.assignments[0]).toMatchObject({ actualUnits: 24, remainingUnits: 56 });
     p.dataDate = '2026-11-20T17:00';
     p = applyEdit(p, 'A', 'status', 'Completed', cals);
+    expect(p.assignments[0]).toMatchObject({ actualUnits: 80, remainingUnits: 0 });
     expect(get(p, 'A')).toMatchObject({ status: 'Completed', physicalPercent: 100, remainingDuration: 0 });
     p = applyEdit(p, 'B', 'pct', '100', cals);
     expect(get(p, 'B')).toMatchObject({ status: 'Completed', physicalPercent: 100, remainingDuration: 0 });

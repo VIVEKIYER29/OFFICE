@@ -247,11 +247,19 @@ export function applyEdit(input: Project, activityId: string, key: string, value
     p.assignments = onDurationChanged({ ...p, activities: p.activities }, a.id, old, a.remainingDuration);
   };
   const dd = p.dataDate;
-  /** remaining duration follows % complete: RD = OD × (100 − %) */
+  /**
+   * % complete drives the rest of the progress (P6 "recalculate actual units and costs when
+   * duration % complete changes"): RD = OD × (100 − %), and each resource's units at completion
+   * are split into actual = AtC × % and remaining = AtC × (100 − %). Costs follow the units.
+   */
   const rdFromPct = (n: number) => {
-    const old = a.remainingDuration;
     a.remainingDuration = Math.max(0, (a.originalDuration * (100 - n)) / 100);
-    p.assignments = onDurationChanged({ ...p, activities: p.activities }, a.id, old, a.remainingDuration);
+    p.assignments = p.assignments.map((x) => {
+      if (x.activityId !== a.id) return x;
+      const atc = x.actualUnits + x.remainingUnits || x.budgetedUnits;
+      const act = Math.round(atc * n * 100) / 10000;
+      return { ...x, actualUnits: act, remainingUnits: Math.round((atc - act) * 100) / 100 };
+    });
   };
   const autoStart = () => {
     if (a.status === 'NotStarted') {
@@ -314,12 +322,6 @@ export function applyEdit(input: Project, activityId: string, key: string, value
         a.status = 'InProgress';
       }
       if (a.percentCompleteType === 'Physical') a.physicalPercent = n;
-      if (a.percentCompleteType === 'Units')
-        p.assignments = p.assignments.map((x) => {
-          if (x.activityId !== a.id) return x;
-          const atc = x.actualUnits + x.remainingUnits;
-          return { ...x, actualUnits: (atc * n) / 100, remainingUnits: (atc * (100 - n)) / 100 };
-        });
       rdFromPct(n);
       break;
     }
