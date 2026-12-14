@@ -76,6 +76,8 @@ export interface Expense {
   activityId: string;
   name: string;
   costAccountId?: string | null;
+  /** Admin → Admin Categories → Expense Categories */
+  category?: string;
   budgetCost: number;
   actualCost: number;
   remainingCost: number;
@@ -127,6 +129,17 @@ export interface Layout {
   fontSize?: number;
   rowHeight?: number;
   baselineCompareId?: string | null;
+  /** View → Bottom Layout Options: Activity Details tabs shown, in order */
+  detailTabs?: string[];
+  /** View → Toolbars: icon groups hidden; Lock All Toolbars */
+  hiddenToolbars?: string[];
+  toolbarsLocked?: boolean;
+  /** View → Status Bar / Hint Help / Progress Line */
+  statusBar?: boolean;
+  hintHelp?: boolean;
+  progressLine?: boolean;
+  /** View → Attachments → Curtain */
+  curtains?: { id: string; from: string; to: string; color?: string; label?: string }[];
 }
 
 /** Work interval in minutes from midnight, e.g. {start: 480, end: 720} = 08:00-12:00 */
@@ -151,6 +164,8 @@ export interface WBSNode {
   code: string;
   name: string;
   seq: number;
+  /** responsible manager: OBS element id (Enterprise → OBS) */
+  obsId?: string | null;
 }
 
 export interface Activity {
@@ -231,6 +246,12 @@ export interface Resource {
   pricePerUnit: number;
   maxUnitsPerHour: number; // e.g. 1 = one person full time
   calendarId?: string | null;
+  /** primary role (Enterprise → Roles) */
+  roleId?: string | null;
+  /** Enterprise → Resource Shifts */
+  shiftId?: string | null;
+  /** resource code type id -> value id (Enterprise → Resource Codes) */
+  codes?: Record<string, string>;
 }
 
 export interface Assignment {
@@ -241,6 +262,12 @@ export interface Assignment {
   actualUnits: number;
   remainingUnits: number;
   pricePerUnit: number;
+  /** role the resource works as on this activity (Enterprise → Roles) */
+  roleId?: string | null;
+  /** distribution of units over the activity (Enterprise → Resource Curves); linear when empty */
+  curveId?: string | null;
+  /** assignment code type id -> value id (Enterprise → Assignment Codes) */
+  codes?: Record<string, string>;
 }
 
 export type OutOfSequenceMode = 'RetainedLogic' | 'ProgressOverride' | 'ActualDates';
@@ -331,6 +358,21 @@ export interface Project {
   workingLayout?: Layout | null;
   /** last levelling run */
   leveled?: boolean;
+  // ---- P6 Project menu registers ----
+  thresholds?: Threshold[];
+  issues?: Issue[];
+  risks?: Risk[];
+  documents?: WorkProduct[];
+  /** Project funding (Enterprise → Funding Sources) */
+  funding?: FundingAssignment[];
+  /** project code type id -> value id (Enterprise → Project Codes) */
+  projectCodes?: Record<string, string>;
+  /** Enterprise Project Structure node */
+  epsId?: string | null;
+  /** responsible manager as an OBS element id */
+  obsId?: string | null;
+  /** Tools → Summarize */
+  summary?: ProjectSummary | null;
   // calculated
   lastScheduled?: string | null;
   scheduledFinish?: string | null;
@@ -401,3 +443,247 @@ export interface ScheduleResult {
   log: LogEntry[];
   ok: boolean;
 }
+
+// ---------------------------------------------------------------------------------------------
+// P6 Project menu registers: Thresholds, Issues, Risks, WPs & Docs, Funding
+// ---------------------------------------------------------------------------------------------
+export type ThresholdParam =
+  | 'TotalFloat'
+  | 'FreeFloat'
+  | 'RemainingDuration'
+  | 'StartVariance'
+  | 'FinishVariance'
+  | 'DurationVariance'
+  | 'CostVariance'
+  | 'ScheduleVariance'
+  | 'CPI'
+  | 'SPI';
+export type IssuePriority = 'Top' | 'High' | 'Normal' | 'Low' | 'Lowest';
+export interface Threshold {
+  id: string;
+  parameter: ThresholdParam;
+  /** values in days for durations / float / variances, money for cost, ratio for CPI / SPI */
+  lower?: number | null;
+  upper?: number | null;
+  /** only activities under this WBS (null = whole project) */
+  wbsId?: string | null;
+  responsible?: string;
+  priority: IssuePriority;
+  enabled: boolean;
+}
+export interface Issue {
+  id: string;
+  name: string;
+  priority: IssuePriority;
+  status: 'Open' | 'On Hold' | 'Closed';
+  activityId?: string | null;
+  wbsId?: string | null;
+  responsible?: string;
+  identified: string; // YYYY-MM-DD
+  resolved?: string | null;
+  /** set when the issue was raised by Monitor Thresholds */
+  thresholdId?: string | null;
+  /** actual value of the threshold parameter when it was raised */
+  actual?: number | null;
+  notes?: string;
+}
+export type RiskResponse = 'Avoid' | 'Transfer' | 'Reduce' | 'Accept' | 'Exploit' | 'Enhance' | 'Share';
+export interface Risk {
+  id: string;
+  code: string;
+  title: string;
+  type?: string;
+  status: 'Proposed' | 'Open' | 'Active' | 'Managed' | 'Impacted' | 'Rejected' | 'Closed';
+  owner?: string;
+  /** 1 (very low) .. 5 (very high) */
+  probability: number;
+  scheduleImpact: number;
+  costImpact: number;
+  /** cost exposure if it happens */
+  exposure?: number;
+  /** schedule exposure if it happens, days */
+  scheduleExposure?: number;
+  response: RiskResponse;
+  responsePlan?: string;
+  activityIds?: string[];
+  identified?: string;
+}
+export interface WorkProduct {
+  id: string;
+  title: string;
+  referenceNo?: string;
+  category?: string;
+  version?: string;
+  status?: 'Preliminary' | 'In Review' | 'Approved' | 'Rejected' | 'Superseded';
+  author?: string;
+  /** file path or URL */
+  location?: string;
+  deliverable?: boolean;
+  activityIds?: string[];
+  notes?: string;
+}
+export interface FundingAssignment {
+  id: string;
+  sourceId: string;
+  amount: number;
+  /** share of the project budget, % */
+  fundShare?: number;
+}
+/** Tools → Summarize: project totals stored for enterprise views (Projects, Tracking) */
+export interface ProjectSummary {
+  summarizedAt: string;
+  start: string | null;
+  finish: string | null;
+  percentComplete: number;
+  budgetCost: number;
+  actualCost: number;
+  remainingCost: number;
+  atCompletionCost: number;
+  earnedValue: number;
+  plannedValue: number;
+  activities: number;
+  notStarted: number;
+  inProgress: number;
+  completed: number;
+  critical: number;
+  totalFloatDays: number | null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Enterprise dictionaries (shared by all projects; stored by key on the server)
+// ---------------------------------------------------------------------------------------------
+/** EPS, OBS, Funding Sources: simple trees */
+export interface TreeItem {
+  id: string;
+  parentId: string | null;
+  code: string;
+  name: string;
+  description?: string;
+}
+export interface Role {
+  id: string;
+  code: string;
+  name: string;
+  pricePerUnit: number;
+  maxUnitsPerHour: number;
+  description?: string;
+  codes?: Record<string, string>;
+}
+/** 21 points: % of the activity's units at 0 %, 5 % … 100 % of its duration (a density profile) */
+export interface ResourceCurve {
+  id: string;
+  name: string;
+  values: number[];
+}
+export interface ResourceShift {
+  id: string;
+  name: string;
+  /** shift periods: start hour (0-23) and max units/time during that shift */
+  periods: { startHour: number; maxUnits: number }[];
+}
+export interface StepTemplate {
+  id: string;
+  name: string;
+  steps: { name: string; weight: number }[];
+}
+export interface StoredImage {
+  id: string;
+  name: string;
+  dataUrl: string;
+}
+export interface Currency {
+  id: string;
+  code: string;
+  name: string;
+  symbol: string;
+  /** units of this currency per 1 unit of the base currency */
+  rate: number;
+  base?: boolean;
+  decimals?: number;
+}
+export interface FinancialPeriod {
+  id: string;
+  name: string;
+  start: string; // YYYY-MM-DD
+  end: string; // YYYY-MM-DD
+}
+export interface AdminCategories {
+  baselineTypes: string[];
+  expenseCategories: string[];
+  documentCategories: string[];
+  documentStatus: string[];
+  riskTypes: string[];
+  unitsOfMeasure: string[];
+  notebookTopics: string[];
+}
+export interface AdminPreferences {
+  /** time periods used to show durations in weeks / months / years */
+  hoursPerDay: number;
+  hoursPerWeek: number;
+  hoursPerMonth: number;
+  hoursPerYear: number;
+  /** Earned Value: percent complete technique for EV */
+  evTechnique: 'ActivityPercent' | 'WbsMilestones' | '0/100' | '50/50';
+  /** maximum baselines kept per project */
+  maxBaselines: number;
+  /** default price/unit for new resources */
+  defaultPrice: number;
+}
+export interface ExternalApp {
+  id: string;
+  name: string;
+  url: string;
+}
+export interface Portfolio {
+  id: string;
+  name: string;
+  projectIds: string[];
+}
+export const DEFAULT_ADMIN_CATEGORIES: AdminCategories = {
+  baselineTypes: ['Initial Planning', 'What-If', 'Monthly Update', 'Revised Programme'],
+  expenseCategories: ['Materials', 'Subcontract', 'Equipment Hire', 'Travel', 'Other'],
+  documentCategories: ['Drawing', 'Specification', 'Method Statement', 'Report', 'Correspondence'],
+  documentStatus: ['Preliminary', 'In Review', 'Approved', 'Rejected', 'Superseded'],
+  riskTypes: ['Technical', 'Commercial', 'Weather', 'Supply Chain', 'Design', 'HSE', 'Client'],
+  unitsOfMeasure: ['Hours', 'Days', 'm3', 'm2', 'm', 'tonne', 'nos', 'lot'],
+  notebookTopics: ['General', 'Delays', 'Assumptions', 'Scope', 'Instructions'],
+};
+export const DEFAULT_ADMIN_PREFERENCES: AdminPreferences = {
+  hoursPerDay: 8,
+  hoursPerWeek: 48,
+  hoursPerMonth: 208,
+  hoursPerYear: 2496,
+  evTechnique: 'ActivityPercent',
+  maxBaselines: 50,
+  defaultPrice: 0,
+};
+/** keys of the enterprise dictionaries the server stores */
+export const ENTERPRISE_KEYS = [
+  'eps',
+  'obs',
+  'roles',
+  'resourceCodes',
+  'projectCodes',
+  'roleCodes',
+  'assignmentCodes',
+  'fundingSources',
+  'resourceCurves',
+  'resourceShifts',
+  'stepTemplates',
+  'storedImages',
+  'currencies',
+  'financialPeriods',
+  'adminCategories',
+  'adminPreferences',
+  'externalApps',
+  'portfolios',
+] as const;
+export type EnterpriseKey = (typeof ENTERPRISE_KEYS)[number];
+/** built-in P6 resource curves (21-point density profiles) */
+export const BUILTIN_CURVES: ResourceCurve[] = [
+  { id: 'curve-linear', name: 'Linear', values: Array(21).fill(5) },
+  { id: 'curve-bell', name: 'Bell Shaped', values: [0, 0.5, 1, 2, 3.5, 5, 6.5, 8, 9, 9.5, 10, 9.5, 9, 8, 6.5, 5, 3.5, 2, 1, 0.5, 0] },
+  { id: 'curve-front', name: 'Front Loaded', values: [10, 10, 9.5, 9, 8.5, 8, 7, 6.5, 6, 5.5, 5, 4.5, 4, 3.5, 3, 2.5, 2, 1.5, 1, 0.5, 0] },
+  { id: 'curve-back', name: 'Back Loaded', values: [0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5, 5.5, 6, 6.5, 7, 8, 8.5, 9, 9.5, 10, 10] },
+  { id: 'curve-double', name: 'Double Peak', values: [0, 2, 4, 6, 8, 9, 8, 6, 4, 3, 2, 3, 4, 6, 8, 9, 8, 6, 4, 2, 0] },
+];

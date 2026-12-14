@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import type { Calendar, LogEntry, Project, ScheduleOptions } from '@keystone/engine';
+import type { AdminCategories, Calendar, LogEntry, Project, ScheduleOptions } from '@keystone/engine';
+import { useDict } from './p6common';
 import { api, type BaselineSummary } from '../api';
 import { Modal, type Notify } from '../App';
 import { dateOnly, fmtDate } from '../util';
@@ -175,7 +176,7 @@ export function ScheduleDialog(props: { project: Project; onClose: () => void; o
 
 export function ProjectDialog(props: { project: Project; calendars: Calendar[]; onClose: () => void; onSave: (patch: Partial<Project>) => void }) {
   const [draft, setDraft] = useState<Project>(structuredClone(props.project));
-  const KEYS: (keyof Project)[] = ['code', 'name', 'status', 'responsibleManager', 'client', 'location', 'currency', 'description', 'plannedStart', 'mustFinishBy', 'anticipatedStart', 'anticipatedFinish', 'notebook', 'defaults', 'defaultCalendarId', 'scheduleOptions'];
+  const KEYS: (keyof Project)[] = ['code', 'name', 'status', 'responsibleManager', 'client', 'location', 'currency', 'description', 'plannedStart', 'mustFinishBy', 'anticipatedStart', 'anticipatedFinish', 'notebook', 'defaults', 'defaultCalendarId', 'scheduleOptions', 'epsId', 'obsId', 'projectCodes', 'funding'];
   return (
     <Modal
       title="Project Details"
@@ -199,11 +200,26 @@ export function BaselineDialog(props: { project: Project; onClose: () => void; b
   const [name, setName] = useState(`${props.project.code} BL ${new Date().toISOString().slice(0, 10)}`);
   const reload = () => api.baselines(props.project.id).then(setList);
   useEffect(() => void reload(), []); // eslint-disable-line react-hooks/exhaustive-deps
+  const types = useDict<AdminCategories>('adminCategories').baselineTypes;
+  const [type, setType] = useState('');
   return (
-    <Modal title="Baselines" width={700} onClose={props.onClose}>
+    <Modal title="Baselines" width={760} onClose={props.onClose}>
       <div className="inline" style={{ marginBottom: 10 }}>
+        <select className="in" value={type} onChange={(e) => setType(e.target.value)} title="Baseline type (Admin → Admin Categories)">
+          <option value="">Baseline type…</option>
+          {types.map((t) => <option key={t} value={t}>{t}</option>)}
+        </select>
         <input className="in" style={{ flex: 1 }} value={name} onChange={(e) => setName(e.target.value)} />
-        <button className="btn primary" onClick={async () => { await props.before(); await api.createBaseline(props.project.id, name); reload(); props.notify('Baseline saved from current schedule'); }}>
+        <button className="btn primary" onClick={async () => {
+          await props.before();
+          try {
+            await api.createBaseline(props.project.id, type ? `[${type}] ${name}` : name);
+            reload();
+            props.notify('Baseline saved from current schedule');
+          } catch (e) {
+            props.notify((e as Error).message, true);
+          }
+        }}>
           Save current schedule as baseline
         </button>
       </div>

@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   BUILTIN_FILTERS,
+  findActivities,
+  monitorThresholds,
+  summarizeProject,
+  type ExternalApp,
+  type FinancialPeriod,
+  type StoredImage,
   EditError,
   applyEdit,
   applyFilters,
@@ -56,9 +62,30 @@ import { Details } from './Details';
 import { BaselineDialog, CellInput, LogList, ProjectDialog, ScheduleDialog } from './dialogs';
 import { ColumnsDialog, DEFAULT_LAYOUT, FiltersDialog, GroupSortDialog, LayoutsDialog } from './layoutDialogs';
 import { CodesDialog, CostAccountsDialog, UdfDialog } from './dictionaries';
-import { excelValue, fmtDate, fmtField, money, newActivity, round, uid } from '../util';
+import { downloadText, excelValue, fmtDate, fmtField, money, newActivity, round, uid } from '../util';
 import { buildXlsx, downloadBytes, type Cell } from '../xlsx';
 import { Icon } from '../icons';
+import { EnterpriseDialog, type EnterpriseKind } from './enterpriseDialogs';
+import { RegisterDialog, registerCounts, type RegisterKind } from './projectRegisters';
+import { getDict, ListEditor, loadEnterprise } from './p6common';
+import {
+  ApplyActualsDialog,
+  BottomLayoutDialog,
+  buildReportHtml,
+  ExportDialog,
+  FindDialog,
+  GlobalChangeDialog,
+  openHtml,
+  ProjectCheckerDialog,
+  RecalcCostsDialog,
+  ReplaceDialog,
+  ReportWizardDialog,
+  saveHtml,
+  SpellCheckDialog,
+  TopDownDialog,
+  UserPrefsDialog,
+  type FindState,
+} from './toolDialogs';
 
 export type Row =
   | { kind: 'group'; id: string; label: string; depth: number; start: string | null; finish: string | null; acts: Activity[]; color?: string; node?: WBSNode }
@@ -89,7 +116,7 @@ type DialogKind =
 const START_KEYS = new Set(['start', 'es', 'ls', 'as', 'res', 'bl1s', 'bl2s', 'bl3s', 'uls']);
 const FINISH_KEYS = new Set(['finish', 'ef', 'lf', 'af', 'ref', 'bl1f', 'bl2f', 'bl3f', 'ulf']);
 
-export function ActivitiesView(props: { projectId: string; calendars: Calendar[]; resources: Resource[]; notify: Notify; onChanged: () => void; navigate?: (tab: string) => void }) {
+export function ActivitiesView(props: { projectId: string; calendars: Calendar[]; resources: Resource[]; notify: Notify; onChanged: () => void; navigate?: (tab: string, sub?: string) => void }) {
   const { calendars, notify } = props;
   const [project, setProjectState] = useState<Project | null>(null);
   const [baselines, setBaselines] = useState<[Baseline | null, Baseline | null, Baseline | null]>([null, null, null]);
@@ -122,6 +149,18 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
   /** P6 menu bar / toolbar drop-down that is open, with its screen position */
   const [topMenu, setTopMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  /** menu shortcuts (F5, F3, F7, Ctrl+R, Shift+F9 …) – filled in once the project is loaded */
+  const keyActions = useRef<Record<string, () => void>>({});
+  /** P6 menu dialogs (Enterprise, Project registers, Tools) */
+  const [xd, setXd] = useState<{ k: string } | null>(null);
+  const [findState, setFindState] = useState<FindState>({ text: '', field: 'any', matchCase: false, wholeWord: false });
+  /** Tools → Disable Auto-Reorganization: keep the row order while editing */
+  const [reorgOff, setReorgOff] = useState(false);
+  const frozenOrder = useRef<Map<string, number> | null>(null);
+  const [, setPrefsTick] = useState(0);
+  useEffect(() => {
+    loadEnterprise();
+  }, []);
   const fitScrollTo = useRef<string | null>(null);
   const [log, setLog] = useState<LogEntry[]>([]);
   const [saving, setSaving] = useState(false);
@@ -245,6 +284,8 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
     acts = layout.sort.length
       ? sortActivities(acts, layout.sort, ctx)
       : [...acts].sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true, sensitivity: 'base' }));
+    const fz = frozenOrder.current;
+    if (reorgOff && fz) acts = [...acts].sort((a, b) => (fz.get(a.id) ?? 1e9) - (fz.get(b.id) ?? 1e9));
     const filtering = active.length > 0 || !!q;
     const span = (xs: Activity[]) => {
       let s: string | null = null;
@@ -316,7 +357,7 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
       if (!collapsed.has(id)) g.acts.forEach((a) => out.push({ kind: 'act', act: a, depth: 1 }));
     }
     return out;
-  }, [project, ctx, layout, collapsed, search, trace]);
+  }, [project, ctx, layout, collapsed, search, trace, reorgOff]);
 
   // ---------- timescale range: project dates + padding, extended without limit as you scroll ----------
   const [extend, setExtend] = useState({ left: 0, right: 0 }); // extra days added at each end
@@ -427,18 +468,36 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement).tagName;
-      if (e.key === 'F9') {
+      if (e.key === 'F9' && !e.shiftKey) {
         e.preventDefault();
         setDialog('schedule');
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && (e.key === 'f' || e.key === 'F') && !dialog) {
-        e.preventDefault();
-        searchRef.current?.focus();
-        searchRef.current?.select();
-        return;
+      const K = keyActions.current;
+      const ctrl = e.ctrlKey || e.metaKey;
+      const lk = e.key.toLowerCase();
+      // P6 menu shortcuts (work anywhere outside dialogs)
+      if (!dialog && !xd) {
+        const hit =
+          (ctrl && lk === 'f' && 'find') ||
+          (ctrl && lk === 'r' && 'replace') ||
+          (ctrl && lk === 'o' && 'open') ||
+          (e.key === 'F5' && 'refresh') ||
+          (e.key === 'F3' && 'findNext') ||
+          (e.key === 'F7' && 'spell') ||
+          (e.shiftKey && e.key === 'F9' && 'level') ||
+          (e.shiftKey && e.key === 'F12' && 'reorg') ||
+          (e.altKey && e.key === 'F1' && 'hint');
+        if (hit && K[hit]) {
+          e.preventDefault();
+          return K[hit]();
+        }
       }
       if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || dialog || editing) return;
+      if (ctrl && lk === 'a' && K.selectAll) {
+        e.preventDefault();
+        return K.selectAll();
+      }
       if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z')) {
         e.preventDefault();
         return e.shiftKey ? redo() : undo();
@@ -529,9 +588,13 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
     window.addEventListener('mouseup', up);
   };
   const autoFit = (key: string) => {
-    if (!ctx) return;
+    const w = fitWidth(key);
+    if (w != null) setLayout({ columns: layout.columns.map((c) => (c.key === key ? { ...c, width: w } : c)) });
+  };
+  const fitWidth = (key: string): number | null => {
+    if (!ctx) return null;
     const f = ctx.fields.get(key);
-    if (!f) return;
+    if (!f) return null;
     const canvas = document.createElement('canvas').getContext('2d')!;
     canvas.font = '12px Segoe UI, system-ui, Arial';
     let w = canvas.measureText(f.label).width / 1.6 + 18;
@@ -545,7 +608,7 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
             : key === 'name' && r.node ? `${r.node.name}  (${r.acts.length})` : '';
       w = Math.max(w, canvas.measureText(text).width + (key === 'code' ? 18 + r.depth * 12 : 16));
     }
-    setLayout({ columns: layout.columns.map((c) => (c.key === key ? { ...c, width: Math.min(600, Math.ceil(w)) } : c)) });
+    return Math.min(600, Math.ceil(w));
   };
   const dragCol = useRef<string | null>(null);
   const onDrop = (target: string) => {
@@ -597,6 +660,10 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
   /** selected activities: the multi-selection when the focused activity is part of it */
   const selIds = !selActId ? [] : multi.includes(selActId) ? multi : [selActId];
   const actOrder = () => rows.filter((r) => r.kind === 'act').map((r) => (r as Extract<Row, { kind: 'act' }>).act.id);
+  const setSelIds = (ids: string[]) => {
+    setMulti(ids);
+    if (ids.length) setSel({ kind: 'act', id: selActId && ids.includes(selActId) ? selActId : ids[0] });
+  };
   const inRowOrder = (ids: string[]) => {
     const o = new Map(actOrder().map((id, i) => [id, i]));
     return [...ids].sort((a, b) => (o.get(a) ?? 1e9) - (o.get(b) ?? 1e9));
@@ -1062,7 +1129,7 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
 
   const bars = layout.bars;
   const setBar = (k: keyof Layout['bars']) => setLayout({ bars: { ...bars, [k]: !bars[k] } });
-  const nav = (tab: string) => props.navigate?.(tab);
+  const nav = (tab: string, sub?: string) => props.navigate?.(tab, sub);
   const exportXer = () => (window.location.href = `/api/projects/${project.id}/export/xer`);
   const zoomToFit = () => {
     const el = rightRef.current;
@@ -1075,14 +1142,121 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
     setLayout({ pixelsPerDay: Math.max(MIN_PPD, Math.min(MAX_PPD, (el.clientWidth - 30) / days)) });
   };
   const paneSet = (t: boolean, g: boolean, d: boolean) => setPanes({ table: t, gantt: g, details: d });
+  /** apply a whole-project change from a tool, reschedule, one undo step */
+  const applyProj = (p: Project, msg: string) => {
+    try {
+      setProject(() => reschedule(p, 'od'));
+      notify(msg);
+    } catch (e) {
+      notify((e as Error).message, true);
+    }
+  };
+  const registerApply = (fn: (p: Project) => Project, msg: string) => {
+    setProject(fn);
+    notify(msg);
+  };
+  const refresh = async () => {
+    await flush();
+    await load();
+    notify('Data refreshed from the database.');
+  };
+  const exitApp = () => {
+    window.close();
+    setTimeout(() => nav('projects'), 150);
+  };
+  const allIdsByCode = () => [...project.activities].sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true })).map((a) => a.id);
+  const websiteHtml = () =>
+    buildReportHtml({
+      title: `${project.code} — ${project.name}`,
+      subtitle: `Project web site · data date ${fmtDate(project.dataDate)} · finish ${fmtDate(project.scheduledFinish)} · published ${fmtDate(new Date().toISOString().slice(0, 16))}`,
+      project,
+      ctx,
+      keys: layout.columns.map((c) => c.key).filter((k) => ctx.fields.has(k)),
+      actIds: allIdsByCode(),
+      groupByWbs: true,
+      gantt: true,
+      totals: true,
+      logo: getDict<StoredImage[]>('storedImages')[0]?.dataUrl,
+      extras: { summary: true, issues: true, risks: true, documents: true },
+    });
+  const layoutHtml = (title: string) =>
+    buildReportHtml({ title, project, ctx, keys: cols.map((c) => c.key), actIds: actOrder(), groupByWbs: layout.groupBy === 'wbs', gantt: true, totals: false, logo: getDict<StoredImage[]>('storedImages')[0]?.dataUrl });
+  const summarizeThis = () => {
+    setProject((p) => ({ ...p, summary: summarizeProject(p, calendars, baselines[0] ?? null) }), { history: false });
+  };
+  const summarizeAll = async () => {
+    await flush();
+    const list = await api.projects();
+    for (const x of list) {
+      if (x.id === project.id) continue;
+      const full = await api.project(x.id);
+      const bl = full.baselineId ? await api.baseline(full.baselineId).catch(() => null) : null;
+      await api.saveProject({ ...full, summary: summarizeProject(full, calendars, bl) });
+    }
+    summarizeThis();
+    notify(`Summarized ${list.length} project(s). Totals show in Enterprise → Tracking.`);
+    props.onChanged();
+  };
+  const runMonitor = () => {
+    if (!(project.thresholds || []).some((t) => t.enabled)) {
+      notify('No enabled thresholds – add them in Project → Thresholds.', true);
+      return setXd({ k: 'reg:thresholds' });
+    }
+    const r = monitorThresholds(project, calendars, baselines[0] ?? null);
+    setProject(() => r.project);
+    notify(r.raised.length ? `Monitor Thresholds: ${r.raised.length} new issue(s) raised${r.updated ? `, ${r.updated} updated` : ''}.` : `Monitor Thresholds: no new issues${r.updated ? ` (${r.updated} updated)` : ''}.`);
+    if (r.raised.length) setXd({ k: 'reg:issues' });
+  };
+  const toggleReorg = () => {
+    if (reorgOff) {
+      frozenOrder.current = null;
+      setReorgOff(false);
+      notify('Auto-reorganization enabled – rows are grouped and sorted again.');
+    } else {
+      frozenOrder.current = new Map(actOrder().map((id, i) => [id, i]));
+      setReorgOff(true);
+      notify('Auto-reorganization disabled – rows keep their place while you edit (Shift+F12 to re-enable).');
+    }
+  };
+  const selectAll = () => {
+    const ids = actOrder();
+    setSelIds(ids);
+    notify(`${ids.length} activities selected.`);
+  };
+  const doFind = (s: FindState, all: boolean): number => {
+    setFindState(s);
+    if (!s.text) return 0;
+    const order = actOrder();
+    const hits = findActivities(project, ctx, s, order);
+    if (!hits.length) return 0;
+    if (all) {
+      setSelIds(hits);
+      return hits.length;
+    }
+    const cur = selActId ? order.indexOf(selActId) : -1;
+    const next = hits.find((id) => order.indexOf(id) > cur) ?? hits[0];
+    goTo(next);
+    return 1;
+  };
+  const findNext = () => (findState.text ? !doFind(findState, false) && notify(`"${findState.text}" not found.`, true) : setXd({ k: 'find' }));
+  const toggleFilter = (id: string) => setLayout({ filterIds: layout.filterIds.includes(id) ? layout.filterIds.filter((x) => x !== id) : [...layout.filterIds, id] });
+  const onlyFilter = (id: string | null) => setLayout({ filterIds: id ? [id] : [] });
+  const isDefault = (() => {
+    try {
+      return localStorage.getItem('ks.defaultProject') === project.id;
+    } catch {
+      return false;
+    }
+  })();
+  const dis = (label: string, why = 'available in the Activity Network view (not available yet)'): CtxItem => ({ label, disabled: true, hint: why });
   const layoutItems: CtxItem[] = [
-    { icon: '▦', label: 'Open / Save Layouts…', action: () => setDialog('layouts') },
-    { icon: '▥', label: 'Columns…', action: () => setDialog('columns') },
+    { ico: 'layouts', label: 'Open Layout…', action: () => setDialog('layouts') },
+    { label: 'Save Layout As…', action: () => setDialog('layouts') },
+    '-',
+    { ico: 'columns', label: 'Columns…', action: () => setDialog('columns') },
     { label: 'New formula column…', action: () => setDialog('newFormula') },
-    { icon: '⇅', label: 'Group and Sort…', action: () => setDialog('groupsort') },
-    { icon: '⏷', label: 'Filters…', action: () => setDialog('filters') },
-    { icon: 'A', label: 'Table Font and Row…', action: () => setDialog('font') },
-    { icon: '#', label: 'Line Numbers', tick: !!layout.lineNumbers, action: () => setLayout({ lineNumbers: !layout.lineNumbers }) },
+    { ico: 'groupsort', label: 'Group and Sort…', action: () => setDialog('groupsort') },
+    { ico: 'filter', label: 'Filters…', action: () => setDialog('filters') },
   ];
   const barItems: CtxItem[] = [
     { label: 'Relationship lines', tick: bars.relationships, action: () => setBar('relationships') },
@@ -1091,126 +1265,336 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
     { label: '% complete bars', tick: bars.progress, action: () => setBar('progress') },
     { label: 'Bar labels', tick: bars.labels, action: () => setBar('labels') },
     { label: 'Progress spotlight', tick: bars.spotlight, action: () => setBar('spotlight') },
+    { label: 'Progress line', tick: !!layout.progressLine, action: () => setLayout({ progressLine: !layout.progressLine }) },
   ];
   const timescaleItems: CtxItem[] = [
     ...PRESETS.map(([v, l]) => ({ label: l, tick: Math.abs(v - ppd) < 1e-6, action: () => zoomBy(v / ppd) })),
     '-',
-    { label: 'Zoom In', action: () => zoomBy(1.5) },
-    { label: 'Zoom Out', action: () => zoomBy(1 / 1.5) },
-    { label: 'Zoom to Fit (whole project)', action: zoomToFit },
-    { label: 'Go to Data Date', action: () => goToDate(project.dataDate) },
+    { ico: 'zoomIn', label: 'Zoom In', action: () => zoomBy(1.5) },
+    { ico: 'zoomOut', label: 'Zoom Out', action: () => zoomBy(1 / 1.5) },
+    { ico: 'zoomFit', label: 'Zoom to Fit (whole project)', action: zoomToFit },
+    { ico: 'dataDate', label: 'Go to Data Date', action: () => goToDate(project.dataDate) },
   ];
   const traceItems: CtxItem[] = [
     { label: 'Trace driving path back (to start)', disabled: !selActId, action: () => startTrace('back') },
     { label: 'Trace driving path forward (to finish)', disabled: !selActId, action: () => startTrace('forward') },
     { label: 'Clear trace', disabled: !trace, action: () => setTrace(null) },
   ];
-  const scheduleItems: CtxItem[] = [
-    { icon: '⏱', label: 'Schedule…', key: 'F9', action: () => setDialog('schedule') },
-    { label: 'Level Resources…', action: () => setDialog('level') },
-    { label: 'Update Progress…', action: () => setDialog('progress') },
-    { label: 'Store Period Performance…', action: () => setDialog('period') },
-    { label: 'Schedule Log', action: () => setDialog('log') },
+  const allFilters = [...BUILTIN_FILTERS, ...(project.filters || [])];
+  const groupOpts: [string, string][] = (
+    [
+      ['wbs', 'WBS'],
+      ['none', 'No grouping'],
+      ['status', 'Activity Status'],
+      ['type', 'Activity Type'],
+      ['calendar', 'Calendar'],
+      ['pctType', '% Complete Type'],
+      ['durationType', 'Duration Type'],
+    ] as [string, string][]
+  )
+    .filter(([k]) => k === 'wbs' || k === 'none' || ctx.fields.has(k))
+    .concat((project.codeTypes || []).map((t) => [`code:${t.id}`, t.name] as [string, string]));
+  const toolbarGroups: [string, string][] = [
+    ['print', 'Print'],
+    ['views', 'Views'],
+    ['layout', 'Layout'],
+    ['commands', 'Commands'],
+    ['zoom', 'Zoom and Display'],
+    ['edit', 'Edit'],
+    ['move', 'Move'],
+    ['navigate', 'Navigate'],
+  ];
+  const hiddenTb = new Set(layout.hiddenToolbars || []);
+  const extApps = getDict<ExternalApp[]>('externalApps');
+  const ent = (k: EnterpriseKind) => () => setXd({ k: 'ent:' + k });
+  const reg = (k: RegisterKind) => () => setXd({ k: 'reg:' + k });
+  const assignSub: CtxItem[] = [
+    { label: 'Predecessors…', action: () => openDetailTab('relationships') },
+    { label: 'Successors…', action: () => openDetailTab('relationships') },
+    { ico: 'resources', label: 'Resources…', action: () => openDetailTab('resources') },
+    { label: 'Activity Codes…', action: () => openDetailTab('codes') },
+    { label: 'Expenses…', action: () => openDetailTab('expenses') },
+    { label: 'Steps…', action: () => openDetailTab('steps') },
+    { label: 'User Defined Fields…', action: () => openDetailTab('udfs') },
   ];
   const menus: Record<string, CtxItem[]> = {
     File: [
-      { label: 'New Project…', action: () => nav('projects') },
-      { label: 'Open Project…', action: () => nav('projects') },
-      { label: 'Close Project', action: () => nav('projects') },
+      { ico: 'open', label: 'Open…', key: 'Ctrl+O', action: () => nav('projects') },
+      { label: 'Close All', key: 'Ctrl+W', action: () => nav('projects') },
       '-',
-      { label: 'Import XER…', action: () => nav('projects') },
-      { label: 'Export XER', action: exportXer },
-      { icon: '▤', label: 'Export to Excel', action: exportExcel },
+      { ico: 'import', label: 'Import…', action: () => (nav('projects'), notify('Use Import XER… on the Projects page.')) },
+      { ico: 'export', label: 'Export…', action: () => setXd({ k: 'export' }) },
       '-',
-      { label: 'Print Preview', action: () => window.print() },
-      { icon: '⎙', label: 'Print…', key: 'Ctrl+P', action: () => window.print() },
+      { ico: 'preview', label: 'Print Preview', action: () => !openHtml(layoutHtml(`${project.name} – ${layout.name || 'Layout'}`)) && window.print() },
+      { ico: 'print', label: 'Print…', key: 'Ctrl+P', action: () => window.print() },
+      '-',
+      { ico: 'refresh', label: 'Refresh Data', key: 'F5', action: refresh },
+      '-',
+      { label: 'Exit', action: exitApp },
     ],
     Edit: [
-      { icon: '↶', label: 'Undo', key: 'Ctrl+Z', disabled: !undoStack.current.length, action: undo },
-      { icon: '↷', label: 'Redo', key: 'Ctrl+Y', disabled: !redoStack.current.length, action: redo },
+      { ico: 'undo', label: 'Undo', key: 'Ctrl+Z', disabled: !undoStack.current.length, action: undo },
+      { ico: 'redo', label: 'Redo', key: 'Ctrl+Y', disabled: !redoStack.current.length, action: redo },
       '-',
-      { icon: '✂', label: 'Cut', key: 'Ctrl+X', disabled: !selIds.length, action: () => doCopy(true) },
-      { icon: '⧉', label: 'Copy', key: 'Ctrl+C', disabled: !selIds.length, action: () => doCopy(false) },
-      { icon: '📋', label: 'Paste', key: 'Ctrl+V', disabled: !clip.current, action: doPaste },
-      { icon: '⇩', label: 'Fill Down', key: 'Ctrl+E', disabled: selIds.length < 2, action: fillDown },
+      { ico: 'cut', label: 'Cut', key: 'Ctrl+X', disabled: !selIds.length, action: () => doCopy(true) },
+      { ico: 'copy', label: 'Copy', key: 'Ctrl+C', disabled: !selIds.length, action: () => doCopy(false) },
+      { ico: 'paste', label: 'Paste', key: 'Ctrl+V', disabled: !clip.current, action: doPaste },
       '-',
-      { icon: '✚', label: 'Add Activity', key: 'Ins', action: addActivity },
-      { label: 'Add WBS', action: addWbs },
-      { icon: '✖', label: 'Delete', key: 'Del', disabled: !sel, danger: true, action: del },
-      { label: 'Dissolve', disabled: !selIds.length, action: dissolve },
-      { label: 'Renumber Activity IDs…', disabled: !project.activities.length, action: () => setDialog('renumber') },
+      { ico: 'addAct', label: 'Add', key: 'Ins', action: addActivity },
+      { ico: 'del', label: 'Delete', key: 'Del', disabled: !sel, danger: true, action: del },
+      { ico: 'dissolve', label: 'Dissolve', disabled: !selIds.length, action: dissolve },
+      { label: 'Renumber Activity IDs', disabled: !project.activities.length, action: () => setDialog('renumber') },
       '-',
-      { label: 'Promote', key: 'Alt+Shift+←', disabled: !sel, action: () => levelMove('promote') },
-      { label: 'Demote', key: 'Alt+Shift+→', disabled: !sel, action: () => levelMove('demote') },
-      { label: 'Move WBS Up', key: 'Alt+Shift+↑', disabled: sel?.kind !== 'group', action: () => levelMove('up') },
-      { label: 'Move WBS Down', key: 'Alt+Shift+↓', disabled: sel?.kind !== 'group', action: () => levelMove('down') },
+      { label: 'Assign', disabled: !selActId, sub: assignSub },
+      { label: 'Link Activities', disabled: selIds.length < 2, action: linkSel },
+      { label: 'Unlink Activities', disabled: selIds.length < 2, action: unlinkSel },
       '-',
-      { icon: '🔗', label: 'Link Activities', disabled: selIds.length < 2, action: linkSel },
-      { icon: '⛓', label: 'Unlink Activities', disabled: selIds.length < 2, action: unlinkSel },
+      { ico: 'fillDown', label: 'Fill Down', key: 'Ctrl+E', disabled: selIds.length < 2, action: fillDown },
+      { label: 'Select All', key: 'Ctrl+A', action: selectAll },
       '-',
-      { label: 'Find…', key: 'Ctrl+F', action: () => searchRef.current?.focus() },
+      { ico: 'find', label: 'Find', key: 'Ctrl+F', action: () => setXd({ k: 'find' }) },
+      { label: 'Find Next', key: 'F3', disabled: !findState.text, action: findNext },
+      { ico: 'replace', label: 'Replace', key: 'Ctrl+R', action: () => setXd({ k: 'replace' }) },
+      '-',
+      { ico: 'spell', label: 'Spell Check', key: 'F7', action: () => setXd({ k: 'spell' }) },
+      '-',
+      { ico: 'prefs', label: 'User Preferences…', action: () => setXd({ k: 'prefs' }) },
     ],
     View: [
-      { label: 'Table + Gantt + Details', tick: panes.table && panes.gantt && panes.details, action: () => paneSet(true, true, true) },
-      { label: 'Table + Gantt', tick: panes.table && panes.gantt && !panes.details, action: () => paneSet(true, true, false) },
-      { label: 'Table + Details', tick: panes.table && !panes.gantt && panes.details, action: () => paneSet(true, false, true) },
-      { label: 'Gantt + Details', tick: !panes.table && panes.gantt && panes.details, action: () => paneSet(false, true, true) },
-      { label: 'Table only', tick: panes.table && !panes.gantt && !panes.details, action: () => paneSet(true, false, false) },
-      { label: 'Gantt only', tick: !panes.table && panes.gantt && !panes.details, action: () => paneSet(false, true, false) },
+      { ico: 'layouts', label: 'Layout', sub: layoutItems },
       '-',
-      { label: 'Show Activity Table', tick: panes.table, action: () => setPanes({ ...panes, table: !panes.table }) },
-      { label: 'Show Gantt Chart', tick: panes.gantt, action: () => setPanes({ ...panes, gantt: !panes.gantt }) },
-      { label: 'Show Activity Details', tick: panes.details, action: () => setPanes({ ...panes, details: !panes.details }) },
+      {
+        label: 'Show on Top',
+        sub: [
+          { ico: 'gantt', label: 'Activity Table and Gantt Chart', tick: panes.table && panes.gantt, action: () => setPanes({ ...panes, table: true, gantt: true }) },
+          { ico: 'table', label: 'Activity Table only', tick: panes.table && !panes.gantt, action: () => setPanes({ ...panes, table: true, gantt: false }) },
+          { label: 'Gantt Chart only', tick: !panes.table && panes.gantt, action: () => setPanes({ ...panes, table: false, gantt: true }) },
+          dis('Activity Network'),
+          dis('Activity Usage Spreadsheet', 'not available yet'),
+        ],
+      },
+      {
+        label: 'Show on Bottom',
+        sub: [
+          { ico: 'details', label: 'Activity Details', tick: panes.details, action: () => setPanes({ ...panes, details: true }) },
+          { ico: 'trace', label: 'Trace Logic (Relationships)', disabled: !selActId, action: () => openDetailTab('relationships') },
+          { ico: 'usage', label: 'Resource Usage Profile (Resources page)', action: () => nav('resources') },
+          { label: 'No Bottom Layout', tick: !panes.details, action: () => setPanes({ ...panes, details: false }) },
+        ],
+      },
+      { label: 'Bottom Layout Options…', action: () => setXd({ k: 'bottom' }) },
       '-',
-      { label: 'Layout', sub: layoutItems },
-      { label: 'Bars', sub: barItems },
-      { label: 'Timescale', sub: timescaleItems },
+      { ico: 'bars', label: 'Bars', sub: barItems },
+      {
+        ico: 'columns',
+        label: 'Columns',
+        sub: [
+          { label: 'Customize…', action: () => setDialog('columns') },
+          { label: 'Default', action: () => setLayout({ columns: DEFAULT_LAYOUT.columns }) },
+          { label: 'Adjust Column Widths', action: () => setLayout({ columns: layout.columns.map((c) => ({ ...c, width: fitWidth(c.key) ?? c.width })) }) },
+        ],
+      },
+      { ico: 'timescale', label: 'Time Scale', sub: timescaleItems },
       '-',
-      { icon: '⊞', label: 'Expand All', action: () => setCollapsed(new Set()) },
-      { icon: '⊟', label: 'Collapse All', action: collapseAll },
-      { label: 'Collapse To', sub: [1, 2, 3, 4, 5].map((n) => ({ label: `Level ${n}`, action: () => collapseTo(n) })) },
+      {
+        ico: 'filter',
+        label: 'Filter By',
+        sub: [
+          { label: 'All Activities', tick: !layout.filterIds.length, action: () => onlyFilter(null) },
+          '-',
+          ...allFilters.map((f) => ({ label: f.name, tick: layout.filterIds.includes(f.id), action: () => toggleFilter(f.id) })),
+          '-',
+          { label: 'Customize…', action: () => setDialog('filters') },
+        ],
+      },
+      {
+        ico: 'groupsort',
+        label: 'Group and Sort by',
+        sub: [
+          { label: 'Default (WBS, by Activity ID)', action: () => setLayout({ groupBy: 'wbs', sort: [] }) },
+          '-',
+          ...groupOpts.map(([k, l]) => ({ label: l, tick: layout.groupBy === k, action: () => setLayout({ groupBy: k }) })),
+          '-',
+          { label: 'Customize…', action: () => setDialog('groupsort') },
+        ],
+      },
       '-',
-      { label: 'Scroll Gantt to selected activity', tick: follow, action: () => setLayout({ followSelection: !follow }) },
-      { label: 'Show selected activity bar now', disabled: !selActId, action: () => selActId && showBar(selActId, true) },
-      { label: 'Spotlight', tick: bars.spotlight, action: () => setBar('spotlight') },
+      { ico: 'spotlight', label: 'Progress Spotlight', tick: bars.spotlight, action: () => setBar('spotlight') },
+      { ico: 'progressLine', label: 'Progress Line', tick: !!layout.progressLine, action: () => setLayout({ progressLine: !layout.progressLine }) },
+      {
+        ico: 'attach',
+        label: 'Attachments',
+        sub: [
+          { label: 'Curtain…', action: () => setXd({ k: 'curtains' }) },
+          { label: 'Add Look-ahead Curtain (4 weeks from data date)', action: () => setLayout({ curtains: [...(layout.curtains || []), { id: uid(), from: project.dataDate, to: fromMin(toMin(project.dataDate) + 28 * 1440), label: '4-week look-ahead' }] }) },
+          { label: 'Remove All Curtains', disabled: !layout.curtains?.length, action: () => setLayout({ curtains: [] }) },
+        ],
+      },
+      { ico: 'hash', label: 'Line Numbers', tick: !!layout.lineNumbers, action: () => setLayout({ lineNumbers: !layout.lineNumbers }) },
+      {
+        ico: 'critical',
+        label: 'Activity Critical Path',
+        sub: [
+          { label: 'Show Critical Activities only', tick: layout.filterIds.length === 1 && layout.filterIds[0] === 'f:critical', action: () => onlyFilter('f:critical') },
+          { label: 'Show Longest Path only', tick: layout.filterIds.length === 1 && layout.filterIds[0] === 'f:longest', action: () => onlyFilter('f:longest') },
+          { label: 'Show All Activities', action: () => onlyFilter(null) },
+        ],
+      },
+      {
+        ico: 'check',
+        label: 'Check Schedule',
+        sub: [
+          { label: 'Check Schedule Report (DCMA 14-point)…', action: () => nav('reports', 'quality') },
+          { label: 'Project Checker…', action: () => setXd({ k: 'checker' }) },
+        ],
+      },
+      { ico: 'font', label: 'Table Font and Row', action: () => setDialog('font') },
+      '-',
+      dis('Activity Network'),
+      dis('Arrange Children'),
+      dis('Align Children'),
+      { label: 'Chart Box Template', disabled: true, sub: [] },
+      dis('Chart Font and Colors'),
+      { label: 'Launch', disabled: true, sub: [] },
+      '-',
+      { ico: 'hint', label: 'Hint Help', key: 'Alt+F1', tick: !!layout.hintHelp, action: () => setLayout({ hintHelp: !layout.hintHelp }) },
+      { label: 'Status Bar', tick: layout.statusBar !== false, action: () => setLayout({ statusBar: layout.statusBar === false }) },
+      '-',
+      { ico: 'zoomIn', label: 'Zoom', sub: timescaleItems.slice(PRESETS.length + 1) },
+      '-',
+      { ico: 'expand', label: 'Expand All', action: () => setCollapsed(new Set()) },
+      { ico: 'collapse', label: 'Collapse All', action: collapseAll },
+      { label: 'Collapse To…', sub: [1, 2, 3, 4, 5].map((n) => ({ label: `Level ${n}`, action: () => collapseTo(n) })) },
+      '-',
+      {
+        label: 'Toolbars',
+        sub: toolbarGroups.map(([k, l]) => ({ label: l, tick: !hiddenTb.has(k), disabled: !!layout.toolbarsLocked, action: () => setLayout({ hiddenToolbars: hiddenTb.has(k) ? [...hiddenTb].filter((x) => x !== k) : [...hiddenTb, k] }) })),
+      },
+      { ico: 'resetTb', label: 'Reset All Toolbars', disabled: !!layout.toolbarsLocked, action: () => setLayout({ hiddenToolbars: [] }) },
+      { ico: 'lock', label: 'Lock All Toolbars', tick: !!layout.toolbarsLocked, action: () => setLayout({ toolbarsLocked: !layout.toolbarsLocked }) },
+      '-',
+      { label: 'Tab Groups', disabled: true, sub: [] },
     ],
     Project: [
-      { label: 'Project Details…', action: () => setDialog('project') },
-      { label: 'Baselines…', action: () => setDialog('baselines') },
+      { ico: 'activities', label: 'Activities', tick: true, action: () => undefined },
+      { label: 'Additional Activities View', action: () => window.open(window.location.href, '_blank') },
+      { ico: 'resources', label: 'Resource Assignments', action: reg('assignments') },
+      { ico: 'wbs', label: 'WBS', action: reg('wbs') },
       '-',
-      ...scheduleItems,
+      { ico: 'baseline', label: 'Assign Baselines…', action: () => setDialog('baselines') },
+      { ico: 'maintainBl', label: 'Maintain Baselines…', action: () => setDialog('baselines') },
+      { ico: 'expenses', label: 'Expenses', action: reg('expenses') },
+      { ico: 'docs', label: 'WPs & Docs', action: reg('documents') },
       '-',
-      { label: 'Go to Driving Predecessor', key: 'Alt+←', disabled: !selActId, action: () => goDriving('pred') },
-      { label: 'Go to Driving Successor', key: 'Alt+→', disabled: !selActId, action: () => goDriving('succ') },
-      { label: 'Trace Logic', sub: traceItems },
-      { label: 'Back', disabled: !navBack.current.length, action: goBack },
-      { label: 'Forward', disabled: !navFwd.current.length, action: goFwd },
+      { ico: 'thresholds', label: 'Thresholds', action: reg('thresholds') },
+      { ico: 'issues', label: 'Issues', action: reg('issues') },
+      { ico: 'risks', label: 'Risks', action: reg('risks') },
+      '-',
+      { ico: 'projectDetails', label: 'Project Details…', action: () => setDialog('project') },
+      {
+        ico: 'setDefault',
+        label: isDefault ? 'Clear Default Project' : 'Set Default Project…',
+        action: () => {
+          try {
+            if (isDefault) localStorage.removeItem('ks.defaultProject');
+            else localStorage.setItem('ks.defaultProject', project.id);
+          } catch {
+            /* ignore */
+          }
+          setPrefsTick((n) => n + 1);
+          notify(isDefault ? 'Default project cleared.' : `${project.code} will open by default.`);
+        },
+      },
     ],
     Enterprise: [
-      { label: 'Projects', action: () => nav('projects') },
-      { label: 'Resources', action: () => nav('resources') },
-      { label: 'Calendars', action: () => nav('calendars') },
+      { ico: 'projects', label: 'Projects', action: () => nav('projects') },
+      { ico: 'eps', label: 'Enterprise Project Structure…', action: ent('eps') },
+      { ico: 'tracking', label: 'Tracking', action: ent('tracking') },
+      { ico: 'portfolio', label: 'Project Portfolios…', action: ent('portfolios') },
       '-',
-      { label: 'Activity Codes…', action: () => setDialog('codes') },
-      { label: 'User Defined Fields…', action: () => setDialog('udfs') },
-      { label: 'Cost Accounts…', action: () => setDialog('accounts') },
+      { ico: 'resources', label: 'Resources…', action: () => nav('resources') },
+      { ico: 'roles', label: 'Roles…', action: ent('roles') },
+      { ico: 'obs', label: 'OBS…', action: ent('obs') },
+      '-',
+      { ico: 'codes', label: 'Resource Codes…', action: ent('resourceCodes') },
+      { ico: 'codes', label: 'Project Codes…', action: ent('projectCodes') },
+      { ico: 'codes', label: 'Activity Codes…', action: () => setDialog('codes') },
+      { ico: 'codes', label: 'Role Codes…', action: ent('roleCodes') },
+      { ico: 'codes', label: 'Assignment Codes…', action: ent('assignmentCodes') },
+      { ico: 'udf', label: 'User Defined Fields…', action: () => setDialog('udfs') },
+      { ico: 'image', label: 'Stored Images…', action: ent('storedImages') },
+      '-',
+      { ico: 'calendar', label: 'Calendars…', action: () => nav('calendars') },
+      { ico: 'shifts', label: 'Resource Shifts…', action: ent('resourceShifts') },
+      '-',
+      { ico: 'steps', label: 'Activity Step Templates…', action: ent('stepTemplates') },
+      { ico: 'costAccounts', label: 'Cost Accounts…', action: () => setDialog('accounts') },
+      { ico: 'funding', label: 'Funding Sources…', action: ent('fundingSources') },
+      { ico: 'curves', label: 'Resource Curves…', action: ent('resourceCurves') },
+      { label: 'External Applications…', action: ent('externalApps') },
     ],
     Tools: [
-      ...scheduleItems,
+      { ico: 'schedule', label: 'Schedule…', key: 'F9', action: () => setDialog('schedule') },
+      { ico: 'checkSchedule', label: 'Check Schedule Report…', action: () => nav('reports', 'quality') },
+      { ico: 'level', label: 'Level Resources…', key: 'Shift+F9', action: () => setDialog('level') },
+      { ico: 'applyActuals', label: 'Apply Actuals…', action: () => setXd({ k: 'applyActuals' }) },
+      { ico: 'progress', label: 'Update Progress…', action: () => setDialog('progress') },
+      { ico: 'recalc', label: 'Recalculate Assignment Costs…', action: () => setXd({ k: 'recalc' }) },
+      {
+        ico: 'summarize',
+        label: 'Summarize',
+        sub: [
+          { label: 'Summarize This Project', action: () => (summarizeThis(), notify('Project summarized.')) },
+          { label: 'Summarize All Projects', action: () => void summarizeAll().catch((e) => notify(e.message, true)) },
+        ],
+      },
+      { ico: 'period', label: 'Store Period Performance…', action: () => setDialog('period') },
       '-',
-      { label: 'Earned Value', action: () => nav('evm') },
-      { label: 'Reports (Claim Digger, Windows Analysis…)', action: () => nav('reports') },
+      { ico: 'reorg', label: 'Disable Auto-Reorganization', key: 'Shift+F12', tick: reorgOff, action: toggleReorg },
+      { ico: 'globe', label: 'Global Change…', action: () => setXd({ k: 'global' }) },
       '-',
-      { label: 'Renumber Activity IDs…', disabled: !project.activities.length, action: () => setDialog('renumber') },
+      { ico: 'monitor', label: 'Monitor Thresholds…', action: runMonitor },
+      { ico: 'issues', label: 'Issue Navigator…', action: reg('issues') },
+      '-',
+      { ico: 'visualizer', label: 'Visualizer', action: () => !openHtml(layoutHtml(`Visualizer – ${project.name}`)) && notify('The browser blocked the new window – use Tools → Publish.', true) },
+      {
+        ico: 'reports',
+        label: 'Reports',
+        sub: [
+          { label: 'Schedule Quality (DCMA 14-point)', action: () => nav('reports', 'quality') },
+          { label: 'Claim Digger', action: () => nav('reports', 'compare') },
+          { label: 'Windows Analysis', action: () => nav('reports', 'windows') },
+          { label: 'Period Performance', action: () => nav('reports', 'periods') },
+          { label: 'Float Paths', action: () => nav('reports', 'paths') },
+          { label: 'Earned Value', action: () => nav('evm') },
+          { label: 'Schedule Log', action: () => setDialog('log') },
+        ],
+      },
+      { ico: 'wizard', label: 'Report Wizard…', action: () => setXd({ k: 'wizard' }) },
+      { ico: 'checker', label: 'Project Checker…', action: () => setXd({ k: 'checker' }) },
+      {
+        ico: 'publish',
+        label: 'Publish',
+        sub: [
+          { label: 'Project Web Site…', action: () => (saveHtml(`${project.code.replace(/[^\w.-]/g, '_')}-website.html`, websiteHtml()), notify('Project web site saved as one HTML file.')) },
+          { label: 'Activity Layout as HTML', action: () => (saveHtml(`${project.code.replace(/[^\w.-]/g, '_')}-layout.html`, layoutHtml(`${project.name} – ${layout.name || 'Layout'}`)), notify('Layout saved as HTML.')) },
+          { label: 'Activity Layout as Excel', action: exportExcel },
+        ],
+      },
+      '-',
+      { ico: 'topdown', label: 'Top Down Estimation…', action: () => setXd({ k: 'topdown' }) },
+      { ico: 'compare', label: 'Schedule Comparison', action: () => nav('reports', 'compare') },
+      ...(extApps.length ? (['-', ...extApps.map((a) => ({ label: a.name, action: () => window.open(a.url, '_blank') }))] as CtxItem[]) : []),
     ],
     Admin: [
-      { label: 'Project Defaults & Settings…', action: () => setDialog('project') },
-      { label: 'Scheduling Options…', key: 'F9', action: () => setDialog('schedule') },
-      { label: 'Table Font and Row…', action: () => setDialog('font') },
-      { label: 'Calendars', action: () => nav('calendars') },
+      { ico: 'adminPrefs', label: 'Admin Preferences…', action: ent('adminPreferences') },
+      { ico: 'categories', label: 'Admin Categories…', action: ent('adminCategories') },
+      { ico: 'currency', label: 'Currencies…', action: ent('currencies') },
+      '-',
+      { ico: 'calendar', label: 'Financial Period Calendars…', action: ent('financialPeriods') },
     ],
     Help: [
-      { label: 'Keyboard Shortcuts', action: () => setDialog('shortcuts') },
+      { ico: 'help', label: 'Keyboard Shortcuts', action: () => setDialog('shortcuts') },
       { label: 'About Keystone Scheduler', action: () => setDialog('about') },
     ],
     layoutDrop: layoutItems,
@@ -1218,7 +1602,7 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
     timescaleDrop: timescaleItems,
     traceDrop: traceItems,
     previewDrop: [
-      { label: 'Print Preview', action: () => window.print() },
+      { label: 'Print Preview', action: () => !openHtml(layoutHtml(`${project.name} – ${layout.name || 'Layout'}`)) && window.print() },
       { label: 'Export to Excel', action: exportExcel },
       { label: 'Export XER', action: exportXer },
     ],
@@ -1229,74 +1613,112 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
     setTopMenu({ id, x: r.left, y: r.bottom + 1 });
   };
   type IB = { icon: string; title: string; action?: () => void; on?: boolean; disabled?: boolean; drop?: string };
-  const ICONBAR: IB[][] = [
+  const ICONBAR: [string, IB[]][] = [
     [
-      { icon: 'print', title: 'Print (Ctrl+P)', action: () => window.print() },
-      { icon: 'preview', title: 'Print Preview / Export', drop: 'previewDrop' },
+      'print',
+      [
+        { icon: 'print', title: 'Print (Ctrl+P)', action: () => window.print() },
+        { icon: 'preview', title: 'Print Preview / Export', drop: 'previewDrop' },
+      ],
     ],
     [
-      { icon: 'table', title: 'Activity Table', on: panes.table, action: () => setPanes({ ...panes, table: !panes.table }) },
-      { icon: 'gantt', title: 'Gantt Chart', on: panes.gantt, action: () => setPanes({ ...panes, gantt: !panes.gantt }) },
-      { icon: 'network', title: 'Activity Network (not available yet)', disabled: true },
-      { icon: 'trace', title: 'Trace Logic', on: !!trace, drop: 'traceDrop' },
-      { icon: 'usage', title: 'Activity Usage Profile – Earned Value curves', action: () => nav('evm') },
+      'views',
+      [
+        { icon: 'table', title: 'Activity Table', on: panes.table, action: () => setPanes({ ...panes, table: !panes.table }) },
+        { icon: 'gantt', title: 'Gantt Chart', on: panes.gantt, action: () => setPanes({ ...panes, gantt: !panes.gantt }) },
+        { icon: 'network', title: 'Activity Network (not available yet)', disabled: true },
+        { icon: 'trace', title: 'Trace Logic', on: !!trace, drop: 'traceDrop' },
+        { icon: 'usage', title: 'Activity Usage Profile – Earned Value curves', action: () => nav('evm') },
+      ],
     ],
     [
-      { icon: 'details', title: 'Activity Details', on: panes.details, action: () => setPanes({ ...panes, details: !panes.details }) },
-      { icon: 'bars', title: 'Bars', drop: 'barsDrop' },
-      { icon: 'columns', title: 'Columns', action: () => setDialog('columns') },
-      { icon: 'timescale', title: 'Timescale', drop: 'timescaleDrop' },
-      { icon: 'filter', title: activeFilters ? `Filters (${activeFilters} active)` : 'Filters', on: !!activeFilters, action: () => setDialog('filters') },
-      { icon: 'groupsort', title: 'Group and Sort', action: () => setDialog('groupsort') },
-      { icon: 'hash', title: 'Line Numbers', on: !!layout.lineNumbers, action: () => setLayout({ lineNumbers: !layout.lineNumbers }) },
-      { icon: 'layouts', title: 'Layout', drop: 'layoutDrop' },
+      'layout',
+      [
+        { icon: 'details', title: 'Activity Details', on: panes.details, action: () => setPanes({ ...panes, details: !panes.details }) },
+        { icon: 'bars', title: 'Bars', drop: 'barsDrop' },
+        { icon: 'columns', title: 'Columns', action: () => setDialog('columns') },
+        { icon: 'timescale', title: 'Timescale', drop: 'timescaleDrop' },
+        { icon: 'filter', title: activeFilters ? `Filters (${activeFilters} active)` : 'Filters', on: !!activeFilters, action: () => setDialog('filters') },
+        { icon: 'groupsort', title: 'Group and Sort', action: () => setDialog('groupsort') },
+        { icon: 'hash', title: 'Line Numbers', on: !!layout.lineNumbers, action: () => setLayout({ lineNumbers: !layout.lineNumbers }) },
+        { icon: 'layouts', title: 'Layout', drop: 'layoutDrop' },
+      ],
     ],
     [
-      { icon: 'schedule', title: 'Schedule (F9)', action: () => setDialog('schedule') },
-      { icon: 'level', title: 'Level Resources', action: () => setDialog('level') },
-      { icon: 'progress', title: 'Update Progress', action: () => setDialog('progress') },
-      { icon: 'period', title: 'Store Period Performance', action: () => setDialog('period') },
-      { icon: 'baseline', title: 'Baselines', action: () => setDialog('baselines') },
-      { icon: 'resources', title: 'Assign Resources', disabled: !selActId, action: () => openDetailTab('resources') },
-      { icon: 'relationships', title: 'Assign Predecessors / Successors', disabled: !selActId, action: () => openDetailTab('relationships') },
-      { icon: 'codes', title: 'Activity Codes', action: () => setDialog('codes') },
-      { icon: 'notebook', title: 'Notebook (activity notes)', disabled: !selActId, action: () => openDetailTab('notes') },
+      'commands',
+      [
+        { icon: 'schedule', title: 'Schedule (F9)', action: () => setDialog('schedule') },
+        { icon: 'level', title: 'Level Resources (Shift+F9)', action: () => setDialog('level') },
+        { icon: 'progress', title: 'Update Progress', action: () => setDialog('progress') },
+        { icon: 'period', title: 'Store Period Performance', action: () => setDialog('period') },
+        { icon: 'baseline', title: 'Baselines', action: () => setDialog('baselines') },
+        { icon: 'resources', title: 'Assign Resources', disabled: !selActId, action: () => openDetailTab('resources') },
+        { icon: 'relationships', title: 'Assign Predecessors / Successors', disabled: !selActId, action: () => openDetailTab('relationships') },
+        { icon: 'codes', title: 'Activity Codes', action: () => setDialog('codes') },
+        { icon: 'notebook', title: 'Notebook (activity notes)', disabled: !selActId, action: () => openDetailTab('notes') },
+        { icon: 'globe', title: 'Global Change', action: () => setXd({ k: 'global' }) },
+      ],
     ],
     [
-      { icon: 'zoomIn', title: 'Zoom In', action: () => zoomBy(1.5) },
-      { icon: 'zoomOut', title: 'Zoom Out', action: () => zoomBy(1 / 1.5) },
-      { icon: 'zoomFit', title: 'Zoom to Fit (whole project)', action: zoomToFit },
-      { icon: 'dataDate', title: 'Go to Data Date', action: () => goToDate(project.dataDate) },
-      { icon: 'expand', title: 'Expand All', action: () => setCollapsed(new Set()) },
-      { icon: 'collapse', title: 'Collapse All', action: collapseAll },
-      { icon: 'spotlight', title: 'Spotlight – work due before the next period', on: bars.spotlight, action: () => setBar('spotlight') },
-      { icon: 'excel', title: 'Export to Excel', action: exportExcel },
-      { icon: 'help', title: 'Help – keyboard shortcuts', action: () => setDialog('shortcuts') },
+      'zoom',
+      [
+        { icon: 'zoomIn', title: 'Zoom In', action: () => zoomBy(1.5) },
+        { icon: 'zoomOut', title: 'Zoom Out', action: () => zoomBy(1 / 1.5) },
+        { icon: 'zoomFit', title: 'Zoom to Fit (whole project)', action: zoomToFit },
+        { icon: 'dataDate', title: 'Go to Data Date', action: () => goToDate(project.dataDate) },
+        { icon: 'expand', title: 'Expand All', action: () => setCollapsed(new Set()) },
+        { icon: 'collapse', title: 'Collapse All', action: collapseAll },
+        { icon: 'spotlight', title: 'Spotlight – work due before the next period', on: bars.spotlight, action: () => setBar('spotlight') },
+        { icon: 'progressLine', title: 'Progress Line', on: !!layout.progressLine, action: () => setLayout({ progressLine: !layout.progressLine }) },
+        { icon: 'excel', title: 'Export to Excel', action: exportExcel },
+        { icon: 'help', title: 'Help – keyboard shortcuts', action: () => setDialog('shortcuts') },
+      ],
     ],
     [
-      { icon: 'undo', title: `Undo (Ctrl+Z)${undoStack.current.length ? ` – ${undoStack.current.length} step(s)` : ''}`, disabled: !undoStack.current.length, action: undo },
-      { icon: 'redo', title: 'Redo (Ctrl+Y)', disabled: !redoStack.current.length, action: redo },
-      { icon: 'addAct', title: 'Add Activity (Ins)', action: addActivity },
-      { icon: 'addWbs', title: 'Add WBS', action: addWbs },
-      { icon: 'del', title: 'Delete (Del)', disabled: !sel, action: del },
-      { icon: 'cut', title: 'Cut (Ctrl+X)', disabled: !selIds.length, action: () => doCopy(true) },
-      { icon: 'copy', title: 'Copy (Ctrl+C)', disabled: !selIds.length, action: () => doCopy(false) },
-      { icon: 'paste', title: 'Paste (Ctrl+V)', disabled: !clip.current, action: doPaste },
+      'edit',
+      [
+        { icon: 'undo', title: `Undo (Ctrl+Z)${undoStack.current.length ? ` – ${undoStack.current.length} step(s)` : ''}`, disabled: !undoStack.current.length, action: undo },
+        { icon: 'redo', title: 'Redo (Ctrl+Y)', disabled: !redoStack.current.length, action: redo },
+        { icon: 'addAct', title: 'Add Activity (Ins)', action: addActivity },
+        { icon: 'addWbs', title: 'Add WBS', action: addWbs },
+        { icon: 'del', title: 'Delete (Del)', disabled: !sel, action: del },
+        { icon: 'cut', title: 'Cut (Ctrl+X)', disabled: !selIds.length, action: () => doCopy(true) },
+        { icon: 'copy', title: 'Copy (Ctrl+C)', disabled: !selIds.length, action: () => doCopy(false) },
+        { icon: 'paste', title: 'Paste (Ctrl+V)', disabled: !clip.current, action: doPaste },
+      ],
     ],
     [
-      { icon: 'promote', title: 'Promote – up one level (Alt+Shift+←)', disabled: !sel, action: () => levelMove('promote') },
-      { icon: 'demote', title: 'Demote – down one level (Alt+Shift+→)', disabled: !sel, action: () => levelMove('demote') },
-      { icon: 'moveUp', title: 'Move WBS up (Alt+Shift+↑)', disabled: sel?.kind !== 'group', action: () => levelMove('up') },
-      { icon: 'moveDown', title: 'Move WBS down (Alt+Shift+↓)', disabled: sel?.kind !== 'group', action: () => levelMove('down') },
+      'move',
+      [
+        { icon: 'promote', title: 'Promote – up one level (Alt+Shift+←)', disabled: !sel, action: () => levelMove('promote') },
+        { icon: 'demote', title: 'Demote – down one level (Alt+Shift+→)', disabled: !sel, action: () => levelMove('demote') },
+        { icon: 'moveUp', title: 'Move WBS up (Alt+Shift+↑)', disabled: sel?.kind !== 'group', action: () => levelMove('up') },
+        { icon: 'moveDown', title: 'Move WBS down (Alt+Shift+↓)', disabled: sel?.kind !== 'group', action: () => levelMove('down') },
+      ],
     ],
     [
-      { icon: 'back', title: 'Back', disabled: !navBack.current.length, action: goBack },
-      { icon: 'fwd', title: 'Forward', disabled: !navFwd.current.length, action: goFwd },
-      { icon: 'drivPred', title: 'Go to Driving Predecessor (Alt+←)', disabled: !selActId, action: () => goDriving('pred') },
-      { icon: 'drivSucc', title: 'Go to Driving Successor (Alt+→)', disabled: !selActId, action: () => goDriving('succ') },
+      'navigate',
+      [
+        { icon: 'back', title: 'Back', disabled: !navBack.current.length, action: goBack },
+        { icon: 'fwd', title: 'Forward', disabled: !navFwd.current.length, action: goFwd },
+        { icon: 'drivPred', title: 'Go to Driving Predecessor (Alt+←)', disabled: !selActId, action: () => goDriving('pred') },
+        { icon: 'drivSucc', title: 'Go to Driving Successor (Alt+→)', disabled: !selActId, action: () => goDriving('succ') },
+      ],
     ],
   ];
-
+  const counts = registerCounts(project);
+  keyActions.current = {
+    find: () => setXd({ k: 'find' }),
+    replace: () => setXd({ k: 'replace' }),
+    open: () => nav('projects'),
+    refresh: () => void refresh(),
+    findNext,
+    spell: () => setXd({ k: 'spell' }),
+    level: () => setDialog('level'),
+    reorg: toggleReorg,
+    hint: () => setLayout({ hintHelp: !layout.hintHelp }),
+    selectAll,
+  };
   return (
     <div className="workspace" style={{ ['--row' as string]: `${layout.rowHeight ?? 24}px`, ['--grid-font' as string]: `${layout.fontSize ?? 12}px` } as React.CSSProperties}>
       <div className="menubar" onMouseDown={(e) => e.stopPropagation()}>
@@ -1312,18 +1734,20 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
           </button>
         ))}
         <div className="grow" />
-        <input ref={searchRef} className="in" placeholder="Find activity… (Ctrl+F)" value={search} onChange={(e) => setSearch(e.target.value)} style={{ width: 160 }} />
+        <input ref={searchRef} className="in" placeholder="Filter by ID / name…" value={search} onChange={(e) => setSearch(e.target.value)} style={{ width: 160 }} />
         <select className="in" title="Timescale – or drag the Gantt date header, or Ctrl + mouse wheel" value={PRESETS.find(([v]) => Math.abs(v - ppd) < 1e-6)?.[0] ?? ''} onChange={(e) => e.target.value && zoomBy(Number(e.target.value) / ppd)}>
           <option value="" disabled>{scale.name} (custom)</option>
           {PRESETS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
         </select>
-        <span className="muted">
-          DD {fmtDate(project.dataDate)} · Finish {fmtDate(project.scheduledFinish)}{project.leveled ? ' · levelled' : ''} · {rows.filter((r) => r.kind === 'act').length}/{project.activities.length} shown {saving ? '· saving…' : ''}
-        </span>
+        {layout.statusBar === false && (
+          <span className="muted">
+            DD {fmtDate(project.dataDate)} · Finish {fmtDate(project.scheduledFinish)} {saving ? '· saving…' : ''}
+          </span>
+        )}
       </div>
       <div className="iconbar" onMouseDown={(e) => e.stopPropagation()}>
-        {ICONBAR.map((grp, gi) => (
-          <div className="ig" key={gi}>
+        {ICONBAR.filter(([k]) => !hiddenTb.has(k)).map(([gk, grp]) => (
+          <div className="ig" key={gk}>
             {grp.map((b) => (
               <button
                 key={b.icon + b.title}
@@ -1435,6 +1859,7 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
                 <div
                   key={a.id}
                   className={'r' + (isSel ? ' sel' : '') + (a.critical ? ' crit' : '') + (spot?.has(a.id) ? ' spot' : '')}
+                  title={layout.hintHelp ? `${a.code} ${a.name}\nStart ${fmtDate(a.start)}${a.actualStart ? ' A' : ''} · Finish ${fmtDate(a.finish)}${a.actualFinish ? ' A' : ''}\nOrig ${round(a.originalDuration / ctx.hpd(a), 1)}d · Rem ${round(a.remainingDuration / ctx.hpd(a), 1)}d · ${round(percentComplete(a, project), 0)}% · TF ${a.totalFloat == null ? '' : round(a.totalFloat / ctx.hpd(a), 1) + 'd'}${a.critical ? ' · CRITICAL' : ''}` : undefined}
                   onClick={(e) => selectRow(e, a.id)}
                   onContextMenu={(e) => {
                     e.preventDefault();
@@ -1532,6 +1957,10 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
             minWidth={paneW}
             pane={rightRef}
             rowHeight={layout.rowHeight ?? 24}
+            progressLine={!!layout.progressLine}
+            curtains={layout.curtains}
+            hint={!!layout.hintHelp}
+            fmt={(d) => fmtDate(d, true)}
           />
           <div style={{ height: ROW * 2 }} />
         </div>
@@ -1549,6 +1978,74 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
           onSelect={(id) => goTo(id)}
           requestTab={detailTab}
           applyField={(key, value) => commitCell(selectedAct.id, key, value)}
+          tabs={layout.detailTabs}
+        />
+      )}
+      {layout.statusBar !== false && (
+        <div className="statusbar">
+          <span>Data Date <b>{fmtDate(project.dataDate)}</b></span>
+          <span>Finish <b>{fmtDate(project.scheduledFinish)}</b></span>
+          <span>{rows.filter((r) => r.kind === 'act').length} of {project.activities.length} activities shown{activeFilters ? ` · ${activeFilters} filter(s)` : ''}</span>
+          {selIds.length > 1 && <span>{selIds.length} selected</span>}
+          {baselines[0] && <span>Baseline: {baselines[0].name}</span>}
+          {project.leveled && <span>Levelled</span>}
+          {reorgOff && <span className="warn">Auto-reorganization off</span>}
+          {counts.openIssues > 0 && <span className="link" onClick={() => setXd({ k: 'reg:issues' })}>{counts.openIssues} open issue(s)</span>}
+          {counts.highRisks > 0 && <span className="link neg" onClick={() => setXd({ k: 'reg:risks' })}>{counts.highRisks} high risk(s)</span>}
+          <span className="grow" />
+          <span>{saving ? 'Saving…' : 'Saved'}</span>
+        </div>
+      )}
+      {xd?.k.startsWith('ent:') && (
+        <EnterpriseDialog kind={xd.k.slice(4) as EnterpriseKind} calendars={calendars} notify={notify} onClose={() => setXd(null)} />
+      )}
+      {xd?.k.startsWith('reg:') && (
+        <RegisterDialog kind={xd.k.slice(4) as RegisterKind} project={project} calendars={calendars} resources={props.resources} apply={registerApply} onClose={() => setXd(null)} goTo={(id) => goTo(id)} />
+      )}
+      {xd?.k === 'global' && <GlobalChangeDialog project={project} calendars={calendars} ctx={ctx} resources={props.resources} selectedIds={inRowOrder(selIds)} onApply={applyProj} onClose={() => setXd(null)} />}
+      {xd?.k === 'applyActuals' && <ApplyActualsDialog project={project} calendars={calendars} onApply={applyProj} onClose={() => setXd(null)} />}
+      {xd?.k === 'recalc' && <RecalcCostsDialog project={project} resources={props.resources} selectedIds={inRowOrder(selIds)} onApply={applyProj} onClose={() => setXd(null)} />}
+      {xd?.k === 'topdown' && <TopDownDialog project={project} resources={props.resources} onApply={applyProj} onClose={() => setXd(null)} notify={notify} />}
+      {xd?.k === 'checker' && <ProjectCheckerDialog project={project} calendars={calendars} resources={props.resources} goTo={(id) => goTo(id)} onClose={() => setXd(null)} />}
+      {xd?.k === 'wizard' && (
+        <ReportWizardDialog project={project} ctx={ctx} layoutKeys={cols.map((c) => c.key)} viewIds={actOrder()} allIds={allIdsByCode()} onExcel={exportExcel} onClose={() => setXd(null)} notify={notify} />
+      )}
+      {xd?.k === 'find' && <FindDialog ctx={ctx} initial={findState} onFind={doFind} onClose={() => setXd(null)} />}
+      {xd?.k === 'replace' && <ReplaceDialog project={project} calendars={calendars} ctx={ctx} initial={findState} selectedIds={inRowOrder(selIds)} onApply={applyProj} onClose={() => setXd(null)} />}
+      {xd?.k === 'spell' && (
+        <SpellCheckDialog
+          project={project}
+          ids={actOrder()}
+          onApply={(names) => registerApply((p) => ({ ...p, activities: p.activities.map((a) => (names[a.id] != null ? { ...a, name: names[a.id] } : a)) }), `Spell check: ${Object.keys(names).length} name(s) corrected.`)}
+          onClose={() => setXd(null)}
+        />
+      )}
+      {xd?.k === 'prefs' && <UserPrefsDialog onClose={() => setXd(null)} onSaved={() => (setPrefsTick((n) => n + 1), notify('User preferences saved.'))} />}
+      {xd?.k === 'bottom' && <BottomLayoutDialog tabs={layout.detailTabs || []} onApply={(tabs) => setLayout({ detailTabs: tabs })} onClose={() => setXd(null)} />}
+      {xd?.k === 'export' && (
+        <ExportDialog
+          project={project}
+          onXer={exportXer}
+          onExcel={exportExcel}
+          onWebsite={() => saveHtml(`${project.code.replace(/[^\w.-]/g, '_')}-website.html`, websiteHtml())}
+          onJson={() => downloadText(`${project.code.replace(/[^\w.-]/g, '_')}.keystone.json`, JSON.stringify(project, null, 1))}
+          onClose={() => setXd(null)}
+        />
+      )}
+      {xd?.k === 'curtains' && (
+        <ListEditor<NonNullable<Layout['curtains']>[number]>
+          title="Curtain Attachments"
+          help="Shaded date ranges on the Gantt chart (e.g. a shutdown, Ramadan working hours, a monsoon window)."
+          rows={layout.curtains || []}
+          make={() => ({ id: uid(), from: project.dataDate, to: fromMin(toMin(project.dataDate) + 14 * 1440), color: '#c9b8e8', label: '' })}
+          cols={[
+            { key: 'label', label: 'Label', type: 'text', width: 220 },
+            { key: 'from', label: 'Start', type: 'date', width: 150, get: (r) => r.from.slice(0, 10), set: (_r, v) => ({ from: v ? `${v}T00:00` : '' }) },
+            { key: 'to', label: 'Finish', type: 'date', width: 150, get: (r) => r.to.slice(0, 10), set: (_r, v) => ({ to: v ? `${v}T23:59` : '' }) },
+            { key: 'color', label: 'Colour', type: 'select', width: 120, options: [['#c9b8e8', 'Lavender'], ['#f6c9a8', 'Peach'], ['#bfe3c7', 'Green'], ['#bcd6f2', 'Blue'], ['#f3b8b8', 'Red']].map(([v, l]) => ({ value: v, label: l })) },
+          ]}
+          onSave={(rows) => (setLayout({ curtains: rows.filter((r) => r.from && r.to) }), setXd(null))}
+          onClose={() => setXd(null)}
         />
       )}
 
@@ -1651,7 +2148,7 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
           <LogList log={log} project={project} />
         </Modal>
       )}
-      {dialog === 'project' && <ProjectDialog project={project} calendars={calendars} onClose={() => setDialog(null)} onSave={(patch) => { setProject((p) => ({ ...p, ...patch })); setDialog(null); props.onChanged(); }} />}
+      {dialog === 'project' && <ProjectDialog project={project} calendars={calendars} onClose={() => setDialog(null)} onSave={(patch) => { setProject((p) => ({ ...p, ...patch })); setDialog(null); setTimeout(() => void flush().then(props.onChanged), 0); }} />}
       {dialog === 'baselines' && (
         <BaselineDialog
           project={project}
@@ -1795,7 +2292,9 @@ function UpdateProgressDialog(props: { project: Project; onClose: () => void; on
 }
 
 function PeriodDialog(props: { project: Project; onClose: () => void; onRun: (name: string) => void }) {
-  const [name, setName] = useState(`Period to ${fmtDate(props.project.dataDate)}`);
+  // Admin → Financial Period Calendars: name the period that contains the data date
+  const fp = getDict<FinancialPeriod[]>('financialPeriods').find((x) => x.start <= props.project.dataDate.slice(0, 10) && props.project.dataDate.slice(0, 10) <= x.end);
+  const [name, setName] = useState(fp?.name ?? `Period to ${fmtDate(props.project.dataDate)}`);
   const n = (props.project.periods || []).length;
   return (
     <Modal
@@ -1867,12 +2366,20 @@ export { money };
 const TOP_MENUS = ['File', 'Edit', 'View', 'Project', 'Enterprise', 'Tools', 'Admin', 'Help'];
 const SHORTCUTS: [string, string][] = [
   ['F9', 'Schedule'],
+  ['Shift+F9', 'Level Resources'],
+  ['F5', 'Refresh Data'],
+  ['Ctrl+O', 'Open project (Projects page)'],
   ['Ins', 'Add activity'],
   ['Del', 'Delete selected'],
   ['Ctrl+Z / Ctrl+Y', 'Undo / Redo'],
   ['Ctrl+X / C / V', 'Cut / Copy / Paste activities'],
   ['Ctrl+E', 'Fill down'],
-  ['Ctrl+F', 'Find activity'],
+  ['Ctrl+A', 'Select all activities shown'],
+  ['Ctrl+F / F3', 'Find / Find Next'],
+  ['Ctrl+R', 'Replace'],
+  ['F7', 'Spell Check activity names'],
+  ['Shift+F12', 'Disable / enable Auto-Reorganization'],
+  ['Alt+F1', 'Hint Help on / off'],
   ['F2 or type', 'Edit the selected cell'],
   ['Alt+← / Alt+→', 'Go to driving predecessor / successor'],
   ['Alt+Shift+← / →', 'Promote / demote WBS or activity'],
@@ -1881,7 +2388,7 @@ const SHORTCUTS: [string, string][] = [
   ['Drag the date header', 'Zoom the Gantt timescale'],
   ['Right-click', 'Activity menu'],
 ];
-type CtxItem = { icon?: string; label: string; key?: string; disabled?: boolean; tick?: boolean; danger?: boolean; action?: () => void; sub?: CtxItem[] } | '-';
+type CtxItem = { icon?: string; ico?: string; hint?: string; label: string; key?: string; disabled?: boolean; tick?: boolean; danger?: boolean; action?: () => void; sub?: CtxItem[] } | '-';
 function ContextMenu(props: { x: number; y: number; items: CtxItem[]; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ x: props.x, y: props.y });
@@ -1912,6 +2419,7 @@ function ContextMenu(props: { x: number; y: number; items: CtxItem[]; onClose: (
         <div
           key={i}
           className={'ci' + (it.disabled ? ' dis' : '') + (it.danger ? ' danger' : '') + (it.sub ? ' has-sub' : '')}
+          title={it.hint}
           onMouseEnter={() => !sub && setOpenSub(it.sub ? i : null)}
           onClick={() => {
             if (it.disabled || it.sub) return;
@@ -1919,7 +2427,7 @@ function ContextMenu(props: { x: number; y: number; items: CtxItem[]; onClose: (
             it.action?.();
           }}
         >
-          <span className="ic">{it.tick ? '✔' : it.icon ?? ''}</span>
+          <span className="ic" title={it.hint}>{it.tick ? '✔' : it.ico ? <Icon name={it.ico} size={14} /> : it.icon ?? ''}</span>
           <span className="lb">{it.label}</span>
           <span className="ky">{it.key ?? (it.sub ? '▸' : '')}</span>
           {it.sub && openSub === i && !it.disabled && <div className="ctx sub">{render(it.sub, true)}</div>}

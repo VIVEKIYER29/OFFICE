@@ -6,8 +6,11 @@ import type { Notify } from '../App';
 import { fmtDate, round } from '../util';
 
 type RTab = 'quality' | 'compare' | 'windows' | 'periods' | 'paths';
-export function ReportsView(props: { projectId: string; calendars: Calendar[]; notify: Notify }) {
-  const [tab, setTab] = useState<RTab>('quality');
+export function ReportsView(props: { projectId: string; calendars: Calendar[]; notify: Notify; request?: { t: string; n: number } | null }) {
+  const [tab, setTab] = useState<RTab>((props.request?.t as RTab) || 'quality');
+  useEffect(() => {
+    if (props.request && ['quality', 'compare', 'windows', 'periods', 'paths', 'log'].includes(props.request.t)) setTab(props.request.t as RTab);
+  }, [props.request?.n]); // eslint-disable-line react-hooks/exhaustive-deps
   const [checks, setChecks] = useState<CheckResult[]>([]);
   const [log, setLog] = useState<LogEntry[]>([]);
   const [p, setP] = useState<Project | null>(null);

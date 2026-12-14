@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Calendar, Project } from '@keystone/engine';
+import type { Calendar, Portfolio, Project, TreeItem } from '@keystone/engine';
+import { useDict } from './p6common';
 import { ProjectDetails } from './ProjectDetails';
 import { api, type ProjectSummary } from '../api';
 import { Modal, type Notify } from '../App';
@@ -17,6 +18,26 @@ export function ProjectsView(props: {
   const { projects, calendars, reload, notify } = props;
   const [sel, setSel] = useState<string | null>(props.currentId);
   const [creating, setCreating] = useState(false);
+  const eps = useDict<TreeItem[]>('eps');
+  const portfolios = useDict<Portfolio[]>('portfolios');
+  const [pf, setPf] = useState('');
+  const shown = projects.filter((p) => !pf || portfolios.find((x) => x.id === pf)?.projectIds.includes(p.id));
+  // EPS tree rows with their projects (P6 Projects window)
+  type PRow = { kind: 'eps'; it: TreeItem; d: number; n: number } | { kind: 'p'; p: (typeof projects)[number]; d: number };
+  const prow: PRow[] = [];
+  if (eps.length) {
+    const epsIds = new Set(eps.map((e) => e.id));
+    const countUnder = (id: string): number => shown.filter((p) => p.epsId === id).length + eps.filter((e) => e.parentId === id).reduce((t, e) => t + countUnder(e.id), 0);
+    const walk = (pid: string | null, d: number) => {
+      for (const e of eps.filter((x) => (x.parentId ?? null) === pid)) {
+        prow.push({ kind: 'eps', it: e, d, n: countUnder(e.id) });
+        shown.filter((p) => p.epsId === e.id).forEach((p) => prow.push({ kind: 'p', p, d: d + 1 }));
+        walk(e.id, d + 1);
+      }
+    };
+    walk(null, 0);
+    shown.filter((p) => !p.epsId || !epsIds.has(p.epsId)).forEach((p) => prow.push({ kind: 'p', p, d: 0 }));
+  } else shown.forEach((p) => prow.push({ kind: 'p', p, d: 0 }));
   // full project for the details panel (P6 Projects window bottom layout)
   const [full, setFull] = useState<Project | null>(null);
   const [draft, setDraft] = useState<Project | null>(null);
@@ -31,7 +52,7 @@ export function ProjectsView(props: {
     if (!draft) return;
     try {
       const fresh = await api.project(draft.id); // keep activities etc. current, apply only the detail fields
-      const KEYS: (keyof Project)[] = ['code', 'name', 'status', 'responsibleManager', 'client', 'location', 'currency', 'description', 'plannedStart', 'mustFinishBy', 'anticipatedStart', 'anticipatedFinish', 'notebook', 'defaults', 'defaultCalendarId', 'scheduleOptions'];
+      const KEYS: (keyof Project)[] = ['code', 'name', 'status', 'responsibleManager', 'client', 'location', 'currency', 'description', 'plannedStart', 'mustFinishBy', 'anticipatedStart', 'anticipatedFinish', 'notebook', 'defaults', 'defaultCalendarId', 'scheduleOptions', 'epsId', 'obsId', 'projectCodes', 'funding'];
       const saved = await api.saveProject({ ...fresh, ...Object.fromEntries(KEYS.map((k) => [k, draft[k]])) });
       setFull(saved);
       setDraft(saved);
@@ -96,6 +117,10 @@ export function ProjectsView(props: {
         </button>
         <div className="sep" />
         <button className="btn" onClick={() => fileRef.current?.click()}>Import XER…</button>
+        <select className="in" value={pf} onChange={(e) => setPf(e.target.value)} title="Enterprise → Project Portfolios">
+          <option value="">All projects</option>
+          {portfolios.map((x) => <option key={x.id} value={x.id}>Portfolio: {x.name}</option>)}
+        </select>
         <input ref={fileRef} type="file" accept=".xer,.txt" hidden onChange={(e) => e.target.files?.[0] && doImport(e.target.files[0])} />
         <a className="btn" style={{ textDecoration: 'none', pointerEvents: sel ? 'auto' : 'none', opacity: sel ? 1 : 0.5 }} href={sel ? `/api/projects/${sel}/export/xer` : undefined}>
           Export XER
@@ -117,18 +142,26 @@ export function ProjectsView(props: {
               </tr>
             </thead>
             <tbody>
-              {projects.map((p) => (
-                <tr key={p.id} className={sel === p.id ? 'sel' : ''} onClick={() => setSel(p.id)} onDoubleClick={() => props.open(p.id)}>
-                  <td><b>{p.code}</b></td>
-                  <td>{p.name}</td>
-                  <td>{fmtDate(p.plannedStart)}</td>
-                  <td>{fmtDate(p.dataDate)}</td>
-                  <td>{fmtDate(p.scheduledFinish)}</td>
-                  <td>{fmtDate(p.mustFinishBy)}</td>
-                  <td className="num">{p.activityCount}</td>
-                  <td className="muted">{p.lastScheduled ? new Date(p.lastScheduled).toLocaleString() : '—'}</td>
+              {prow.map((r) =>
+                r.kind === 'eps' ? (
+                  <tr key={'e' + r.it.id} style={{ background: '#f6eddc' }}>
+                    <td colSpan={8} style={{ paddingLeft: 8 + r.d * 16 }}>
+                      <b>📁 {r.it.code ? `${r.it.code} ` : ''}{r.it.name}</b> <span className="muted">({r.n})</span>
+                    </td>
+                  </tr>
+                ) : (
+                <tr key={r.p.id} className={sel === r.p.id ? 'sel' : ''} onClick={() => setSel(r.p.id)} onDoubleClick={() => props.open(r.p.id)}>
+                  <td style={{ paddingLeft: 8 + r.d * 16 }}><b>{r.p.code}</b></td>
+                  <td>{r.p.name}</td>
+                  <td>{fmtDate(r.p.plannedStart)}</td>
+                  <td>{fmtDate(r.p.dataDate)}</td>
+                  <td>{fmtDate(r.p.scheduledFinish)}</td>
+                  <td>{fmtDate(r.p.mustFinishBy)}</td>
+                  <td className="num">{r.p.activityCount}</td>
+                  <td className="muted">{r.p.lastScheduled ? new Date(r.p.lastScheduled).toLocaleString() : '—'}</td>
                 </tr>
-              ))}
+                ),
+              )}
               {!projects.length && (
                 <tr>
                   <td colSpan={8} className="muted" style={{ padding: 20 }}>No projects yet. Create one or import a P6 XER file.</td>

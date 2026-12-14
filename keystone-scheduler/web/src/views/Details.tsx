@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
-import { onDurationChanged, onUnitsChanged, percentComplete, stepsPercent, whyItSitsHere, type Activity, type Assignment, type Calendar, type Project, type RelType, type Resource } from '@keystone/engine';
+import { BUILTIN_CURVES, onDurationChanged, onUnitsChanged, percentComplete, stepsPercent, whyItSitsHere, type Activity, type AdminCategories, type Assignment, type Calendar, type Project, type RelType, type Resource, type ResourceCurve, type Role, type StepTemplate } from '@keystone/engine';
+import { useDict } from './p6common';
 import { CONSTRAINTS, TYPES, dateOnly, fmtDate, joinDT, money, round, timeOnly, toDays, uid } from '../util';
 
+const ALL_TABS = ['general', 'status', 'relationships', 'resources', 'expenses', 'steps', 'codes', 'udfs', 'notes'];
+export const DETAIL_TABS = ALL_TABS;
 type Tab = 'general' | 'status' | 'relationships' | 'resources' | 'expenses' | 'steps' | 'codes' | 'udfs' | 'notes';
 
 export function Details(props: {
@@ -16,6 +19,8 @@ export function Details(props: {
   requestTab?: { tab: string; n: number } | null;
   /** apply a field edit through the engine rules (same as editing in the table; reschedules, undoable) */
   applyField?: (key: string, value: string) => boolean;
+  /** View → Bottom Layout Options: tabs to show, in order */
+  tabs?: string[];
 }) {
   const { act: a, project: p, calendars, updateAct, setProject } = props;
   const [tab, setTab] = useState<Tab>((props.requestTab?.tab as Tab) || 'general');
@@ -31,11 +36,15 @@ export function Details(props: {
     return false;
   };
   const derived = a.type === 'LevelOfEffort' || a.type === 'WBSSummary';
+  useEffect(() => {
+    if (props.tabs?.length && !props.tabs.includes(tab)) setTab(props.tabs[0] as Tab);
+  }, [props.tabs?.join()]); // eslint-disable-line react-hooks/exhaustive-deps
+  const topics = useDict<AdminCategories>('adminCategories').notebookTopics;
 
   return (
     <div className="details">
       <div className="tabs">
-        {(['general', 'status', 'relationships', 'resources', 'expenses', 'steps', 'codes', 'udfs', 'notes'] as Tab[]).map((t) => (
+        {((props.tabs?.length ? props.tabs : ALL_TABS) as Tab[]).map((t) => (
           <button key={t} className={tab === t ? 'on' : ''} onClick={() => setTab(t)}>
             {t === 'udfs' ? 'UDFs' : t[0].toUpperCase() + t.slice(1)}
           </button>
@@ -185,7 +194,18 @@ export function Details(props: {
         {tab === 'steps' && <StepsPanel a={a} p={p} updateAct={updateAct} />}
         {tab === 'codes' && <CodesPanel a={a} p={p} updateAct={updateAct} />}
         {tab === 'udfs' && <UdfPanel a={a} p={p} updateAct={updateAct} />}
-        {tab === 'notes' && <textarea className="in" style={{ width: '100%', height: '100%' }} value={a.notes || ''} onChange={(e) => updateAct({ notes: e.target.value })} placeholder="Notebook / notes for this activity" />}
+        {tab === 'notes' && (
+          <div style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: 4 }}>
+            <div className="inline">
+              <select className="in" value="" onChange={(e) => e.target.value && updateAct({ notes: `${a.notes ? a.notes.replace(/\s*$/, '') + '\n\n' : ''}${e.target.value.toUpperCase()}\n` })}>
+                <option value="">+ Add notebook topic…</option>
+                {topics.map((t) => <option key={t} value={t}>{t}</option>)}
+              </select>
+              <span className="muted">Topics come from Admin → Admin Categories.</span>
+            </div>
+            <textarea className="in" style={{ width: '100%', flex: 1 }} value={a.notes || ''} onChange={(e) => updateAct({ notes: e.target.value })} placeholder="Notebook / notes for this activity" />
+          </div>
+        )}
       </div>
     </div>
   );
@@ -309,6 +329,8 @@ function RelationshipsPanel({ a, p, setProject, hpd, onSelect }: PanelProps) {
 function ResourcesPanel({ a, p, setProject, resources }: PanelProps) {
     const props = { resources };
     const list = p.assignments.filter((x) => x.activityId === a.id);
+    const roles = useDict<Role[]>('roles');
+    const curves = useDict<ResourceCurve[]>('resourceCurves');
     const resMap = new Map(props.resources.map((r) => [r.id, r]));
     const edit = (id: string, patch: Partial<Assignment>) =>
       setProject((pp) => ({ ...pp, assignments: pp.assignments.map((x) => (x.id === id ? { ...x, ...patch } : x)) }));
@@ -333,7 +355,7 @@ function ResourcesPanel({ a, p, setProject, resources }: PanelProps) {
         </div>
         <table className="dt">
           <thead>
-            <tr><th>Resource</th><th>Type</th><th className="num">Budgeted Units</th><th className="num">Actual Units</th><th className="num">Remaining Units</th><th className="num">Price / Unit</th><th className="num">Budgeted Cost</th><th className="num">Actual Cost</th><th className="num">At Completion</th><th /></tr>
+            <tr><th>Resource</th><th>Type</th><th>Role</th><th>Curve</th><th className="num">Budgeted Units</th><th className="num">Actual Units</th><th className="num">Remaining Units</th><th className="num">Price / Unit</th><th className="num">Budgeted Cost</th><th className="num">Actual Cost</th><th className="num">At Completion</th><th /></tr>
           </thead>
           <tbody>
             {list.map((x) => {
@@ -342,6 +364,18 @@ function ResourcesPanel({ a, p, setProject, resources }: PanelProps) {
                 <tr key={x.id}>
                   <td>{r ? `${r.code} — ${r.name}` : x.resourceId}</td>
                   <td>{r?.type}</td>
+                  <td>
+                    <select className="in" value={x.roleId || ''} onChange={(e) => edit(x.id, { roleId: e.target.value || null })}>
+                      <option value="">—</option>
+                      {roles.map((ro) => <option key={ro.id} value={ro.id}>{ro.name}</option>)}
+                    </select>
+                  </td>
+                  <td>
+                    <select className="in" value={x.curveId || ''} title="Resource curve: how the units spread over the activity (resource histogram)" onChange={(e) => edit(x.id, { curveId: e.target.value || null })}>
+                      <option value="">Linear</option>
+                      {[...BUILTIN_CURVES.slice(1), ...curves].map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                    </select>
+                  </td>
                   {(['budgetedUnits', 'actualUnits', 'remainingUnits', 'pricePerUnit'] as const).map((k) => (
                     <td key={k} className="num" style={{ width: 100 }}>
                       <input className="in" type="number" value={x[k]} onChange={(e) => {
@@ -409,6 +443,7 @@ function ExpensesPanel({ a, p, setProject }: { a: Activity; p: Project; setProje
 
 function StepsPanel({ a, p, updateAct }: { a: Activity; p: Project; updateAct: (patch: Partial<Activity>) => void }) {
   const steps = a.steps || [];
+  const templates = useDict<StepTemplate[]>('stepTemplates');
   const set = (n: typeof steps) => {
     const pct = stepsPercent({ ...a, steps: n });
     updateAct({ steps: n, ...(pct != null && p.scheduleOptions.percentFromSteps !== false ? { physicalPercent: Math.round(pct * 10) / 10 } : {}) });
@@ -418,6 +453,13 @@ function StepsPanel({ a, p, updateAct }: { a: Activity; p: Project; updateAct: (
     <>
       <div className="inline" style={{ marginBottom: 6 }}>
         <button className="btn" onClick={() => set([...steps, { id: uid(), name: `Step ${steps.length + 1}`, weight: 1, percentComplete: 0 }])}>+ Add step</button>
+        <select className="in" value="" title="Enterprise → Activity Step Templates" onChange={(e) => {
+          const t = templates.find((x) => x.id === e.target.value);
+          if (t) set([...steps, ...t.steps.map((x) => ({ id: uid(), name: x.name, weight: x.weight, percentComplete: 0 }))]);
+        }}>
+          <option value="">+ Add from template…</option>
+          {templates.map((t) => <option key={t.id} value={t.id}>{t.name} ({t.steps.length} steps)</option>)}
+        </select>
         <span className="muted">
           Weighted step progress: <b>{pct == null ? '—' : `${round(pct, 1)}%`}</b>
           {a.percentCompleteType !== 'Physical' ? ' · set % Complete Type to Physical for steps to drive activity % complete' : p.scheduleOptions.percentFromSteps === false ? ' · “% complete based on steps” is off in Schedule options' : ' · drives Physical % complete'}

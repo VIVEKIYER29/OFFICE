@@ -17,6 +17,7 @@ export class Store implements KeystoneStore {
       CREATE TABLE IF NOT EXISTS resources (id TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS baselines (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS schedule_logs (project_id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS dicts (key TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS ix_bl_project ON baselines(project_id);
     `);
   }
@@ -94,5 +95,12 @@ export class Store implements KeystoneStore {
   }
   getLog(projectId: string) {
     return this.one<LogEntry[]>('SELECT data FROM schedule_logs WHERE project_id = ?', projectId) || [];
+  }
+
+  getDict(key: string) {
+    return this.one<unknown>('SELECT data FROM dicts WHERE key = ?', key);
+  }
+  saveDict(key: string, value: unknown) {
+    this.db.prepare('INSERT INTO dicts(key, data) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET data=excluded.data').run(key, JSON.stringify(value));
   }
 }

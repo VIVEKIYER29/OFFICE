@@ -18,3 +18,4 @@ export * from './logic';
 export * from './wbs';
 export * from './numbering';
 export * from './clipboard';
+export * from './tools';

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import type { Calendar, WorkInterval } from '@keystone/engine';
+import type { AdminPreferences, Calendar, WorkInterval } from '@keystone/engine';
+import { getDict } from './p6common';
 import { api } from '../api';
 import type { Notify } from '../App';
 import { fmtDate, uid } from '../util';
@@ -50,7 +51,7 @@ export function CalendarsView(props: { calendars: Calendar[]; reload: () => void
   };
   const create = async () => {
     const base = draft || props.calendars[0];
-    const c: Calendar = base ? { ...structuredClone(base), id: uid(), name: base.name + ' (copy)' } : { id: uid(), name: 'New Calendar', hoursPerDay: 8, week: [[], [], [], [], [], [], []], exceptions: {} };
+    const c: Calendar = base ? { ...structuredClone(base), id: uid(), name: base.name + ' (copy)' } : { id: uid(), name: 'New Calendar', hoursPerDay: getDict<AdminPreferences>('adminPreferences').hoursPerDay || 8, week: [[], [], [], [], [], [], []], exceptions: {} };
     await api.saveCalendar(c);
     props.reload();
     setSelId(c.id);

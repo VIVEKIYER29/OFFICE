@@ -36,7 +36,8 @@ const lsSet = (k: string, v: string) => {
 
 export function App() {
   const [tab, setTab] = useState<Tab>('projects');
-  const [projectId, setProjectId] = useState<string | null>(lsGet('ks.project'));
+  const [projectId, setProjectId] = useState<string | null>(lsGet('ks.defaultProject') || lsGet('ks.project'));
+  const [reportTab, setReportTab] = useState<{ t: string; n: number } | null>(null);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [calendars, setCalendars] = useState<Calendar[]>([]);
   const [resources, setResources] = useState<Resource[]>([]);
@@ -55,6 +56,12 @@ export function App() {
     reloadProjects();
     reloadEnterprise();
   }, [reloadProjects, reloadEnterprise]);
+  // the Activities view saves on a short delay: refresh the list when coming back to Projects
+  useEffect(() => {
+    if (tab !== 'projects') return;
+    const t = setTimeout(reloadProjects, 700);
+    return () => clearTimeout(t);
+  }, [tab, reloadProjects]);
   useEffect(() => {
     if (projectId && projects.length && !projects.some((p) => p.id === projectId)) setProjectId(null);
   }, [projects, projectId]);
@@ -88,12 +95,12 @@ export function App() {
       <div className="main">
         {tab === 'projects' && <ProjectsView projects={projects} calendars={calendars} reload={reloadProjects} reloadEnterprise={reloadEnterprise} open={open} currentId={projectId} notify={notify} />}
         {tab === 'activities' && projectId && (
-          <ActivitiesView key={projectId} projectId={projectId} calendars={calendars} resources={resources} notify={notify} onChanged={reloadProjects} navigate={(t) => setTab(t as Tab)} />
+          <ActivitiesView key={projectId} projectId={projectId} calendars={calendars} resources={resources} notify={notify} onChanged={reloadProjects} navigate={(t, sub) => (setTab(t as Tab), sub && setReportTab({ t: sub, n: Date.now() }))} />
         )}
         {tab === 'resources' && <ResourcesView resources={resources} calendars={calendars} projectId={projectId} reload={reloadEnterprise} notify={notify} />}
         {tab === 'calendars' && <CalendarsView calendars={calendars} reload={reloadEnterprise} notify={notify} />}
         {tab === 'evm' && projectId && <EvmView projectId={projectId} notify={notify} />}
-        {tab === 'reports' && projectId && <ReportsView projectId={projectId} calendars={calendars} notify={notify} />}
+        {tab === 'reports' && projectId && <ReportsView projectId={projectId} calendars={calendars} notify={notify} request={reportTab} />}
       </div>
       {toast && <div className={'toast' + (toast.err ? ' err' : '')}>{toast.msg}</div>}
     </div>

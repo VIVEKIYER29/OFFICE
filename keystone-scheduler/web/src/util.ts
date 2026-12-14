@@ -3,11 +3,44 @@ import { DEFAULT_PROJECT_DEFAULTS, nextActivityId, type Activity, type Calendar,
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /** P6-style date: 08-Nov-26 (optionally with time) */
+/** Edit → User Preferences (per user, kept in this browser) */
+export interface UserPrefs {
+  dateFormat: 'dd-MMM-yy' | 'dd-MMM-yyyy' | 'dd/MM/yyyy' | 'MM/dd/yyyy' | 'yyyy-MM-dd';
+  showTime: boolean;
+  durationDecimals: number;
+}
+export const DEFAULT_PREFS: UserPrefs = { dateFormat: 'dd-MMM-yy', showTime: false, durationDecimals: 2 };
+export const PREFS: UserPrefs = (() => {
+  try {
+    return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem('ks.prefs') || '{}') };
+  } catch {
+    return { ...DEFAULT_PREFS };
+  }
+})();
+export function setPrefs(p: Partial<UserPrefs>) {
+  Object.assign(PREFS, p);
+  try {
+    localStorage.setItem('ks.prefs', JSON.stringify(PREFS));
+  } catch {
+    /* ignore */
+  }
+}
 export function fmtDate(s: string | null | undefined, withTime = false): string {
   if (!s) return '';
   const [d, t] = s.split('T');
   const [y, m, dd] = d.split('-');
-  return `${dd}-${MON[Number(m) - 1]}-${y.slice(2)}${withTime && t ? ' ' + t : ''}`;
+  const time = (withTime || PREFS.showTime) && t ? ' ' + t.slice(0, 5) : '';
+  switch (PREFS.dateFormat) {
+    case 'dd-MMM-yyyy':
+      return `${dd}-${MON[Number(m) - 1]}-${y}${time}`;
+    case 'dd/MM/yyyy':
+      return `${dd}/${m}/${y}${time}`;
+    case 'MM/dd/yyyy':
+      return `${m}/${dd}/${y}${time}`;
+    case 'yyyy-MM-dd':
+      return `${y}-${m}-${dd}${time}`;
+  }
+  return `${dd}-${MON[Number(m) - 1]}-${y.slice(2)}${time}`;
 }
 export const dateOnly = (s?: string | null) => (s ? s.slice(0, 10) : '');
 export const timeOnly = (s?: string | null) => (s ? s.slice(11, 16) : '');
@@ -95,7 +128,7 @@ export function fmtField(f: FieldDef, v: unknown, hpd: number, cur = ''): string
   switch (f.type) {
     case 'duration':
     case 'float':
-      return String(round((v as number) / hpd, 2));
+      return String(round((v as number) / hpd, PREFS.durationDecimals));
     case 'date':
       return fmtDate(String(v));
     case 'pct':

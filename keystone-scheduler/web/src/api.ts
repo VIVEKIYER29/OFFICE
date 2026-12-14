@@ -28,12 +28,18 @@ export interface ProjectSummary {
   mustFinishBy?: string | null;
   activityCount: number;
   lastScheduled?: string | null;
+  epsId?: string | null;
+  status?: string;
+  percentComplete?: number | null;
 }
 export interface BaselineSummary extends Omit<Baseline, 'activities'> {
   activityCount: number;
 }
 
 export const api = {
+  enterprise: () => req<Record<string, unknown>>('GET', '/api/enterprise'),
+  dict: <T,>(key: string) => req<T | null>('GET', `/api/enterprise/${key}`),
+  saveDict: (key: string, value: unknown) => req<{ ok: true }>('PUT', `/api/enterprise/${key}`, value),
   projects: () => req<ProjectSummary[]>('GET', '/api/projects'),
   project: (id: string) => req<Project>('GET', `/api/projects/${id}`),
   createProject: (p: Partial<Project>) => req<Project>('POST', '/api/projects', p),

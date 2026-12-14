@@ -40,6 +40,14 @@ export interface GanttProps {
   rowHeight?: number;
   /** the scrolling pane, so the timescale keeps year / month labels in view */
   pane?: React.RefObject<HTMLDivElement>;
+  /** View → Progress Line */
+  progressLine?: boolean;
+  /** View → Attachments → Curtain: shaded date ranges */
+  curtains?: { id: string; from: string; to: string; color?: string; label?: string }[];
+  /** View → Hint Help: detailed tooltip on bars */
+  hint?: boolean;
+  /** formats a date for tooltips (User Preferences) */
+  fmt?: (iso: string | null | undefined) => string;
 }
 
 // ---------------------------------------------------------------- timescale
@@ -325,7 +333,7 @@ export const Gantt = memo(function Gantt(p: GanttProps) {
         style={{ cursor: movable ? 'move' : 'pointer' }}
         onMouseDown={(e) => (movable ? beginDrag(e, 'move', a, i) : (e.stopPropagation(), p.onSelect(r)))}
       >
-        <title>{`${a.code} ${a.name}\n${movable ? 'Drag to move (sets Start On or After)' : ''}${stretch ? '\nDrag the right end to change duration' : ''}`}</title>
+        <title>{`${a.code} ${a.name}${p.hint ? hintText(a, p) : ''}\n${movable ? 'Drag to move (sets Start On or After)' : ''}${stretch ? '\nDrag the right end to change duration' : ''}`}</title>
       </rect>,
     );
     if (stretch) hits.push(<rect key={'s' + a.id} x={sp.f - 4} y={y + 3} width={8} height={14} fill="transparent" style={{ cursor: 'ew-resize' }} onMouseDown={(e) => beginDrag(e, 'resize', a, i)} />);
@@ -386,6 +394,21 @@ export const Gantt = memo(function Gantt(p: GanttProps) {
     }
 
   const spotX = bars.spotlight && p.spotlightUntil ? x(p.spotlightUntil) : null;
+  /** P6 progress line: through the data date, bending to where each in-progress activity's progress has reached */
+  const progressPath = () => {
+    const pts: string[] = [];
+    rows.forEach((r, i) => {
+      const yc = i * ROW + ROW / 2;
+      let px2 = dd;
+      if (r.kind === 'act' && r.act.status === 'InProgress' && r.act.actualStart && r.act.finish) {
+        const s = x(r.act.actualStart);
+        const f = x(r.act.finish);
+        px2 = s + (percentComplete(r.act, p.project) / 100) * (f - s);
+      }
+      pts.push(`${pts.length ? 'L' : 'M'}${px2},${yc}`);
+    });
+    return pts.join(' ');
+  };
   const gridLines = gridTicks.length && gridTicks[0].w >= 6 ? gridTicks : ticks(from, to, sc.tiers[Math.max(0, sc.tiers.length - 2)]).map((k) => ({ x: px(k.t), w: 0, t: k.t }));
 
   return (
@@ -403,6 +426,12 @@ export const Gantt = memo(function Gantt(p: GanttProps) {
         </defs>
         {shade.map((sx, i) => <rect key={i} x={sx} y={0} width={ppd} height={height} fill="#f3f4f7" />)}
         {spotX != null && spotX > dd && <rect x={dd} y={0} width={spotX - dd} height={height} fill="#fff3c4" opacity={0.7} />}
+        {(p.curtains || []).filter((c) => c.from && c.to && c.to > c.from).map((c) => (
+          <g key={'cu' + c.id} pointerEvents="none">
+            <rect x={x(c.from)} y={0} width={Math.max(1, x(c.to) - x(c.from))} height={height} fill={c.color || '#c9b8e8'} opacity={0.35} />
+            {c.label && <text x={x(c.from) + 4} y={12} fontSize={10} fill="#5a4a7a">{c.label}</text>}
+          </g>
+        ))}
         {rows.map((r, i) =>
           r.kind === 'group' ? (
             <rect key={'b' + i} x={0} y={i * ROW} width={width} height={ROW} fill={r.depth === 0 ? 'var(--wbs1)' : r.depth === 1 ? 'var(--wbs2)' : 'var(--wbs3)'} opacity={0.55} />
@@ -429,6 +458,7 @@ export const Gantt = memo(function Gantt(p: GanttProps) {
           );
         })}
         <line x1={dd} x2={dd} y1={0} y2={height} stroke="#2f6fb1" strokeWidth={1.5} strokeDasharray="6 3" pointerEvents="none" />
+        {p.progressLine && <path d={progressPath()} fill="none" stroke="#d2483c" strokeWidth={1.6} pointerEvents="none" />}
         {hits}
         {preview}
       </svg>
@@ -499,4 +529,17 @@ function TimeHeader(p: { svgRef: React.RefObject<SVGSVGElement>; from: number; t
       <line x1={p.dd} x2={p.dd} y1={0} y2={HDR} stroke="#2f6fb1" strokeWidth={1.5} strokeDasharray="6 3" />
     </svg>
   );
+}
+
+/** View → Hint Help: extra lines on the bar tooltip */
+function hintText(a: Activity, p: GanttProps): string {
+  const f = p.fmt || ((d?: string | null) => (d ? d.replace('T', ' ') : ''));
+  const hpd = p.calendar?.hoursPerDay || 8;
+  const d = (h?: number | null) => (h == null ? '' : `${Math.round((h / hpd) * 10) / 10}d`);
+  return [
+    '',
+    `Start ${f(a.start)}${a.actualStart ? ' A' : ''}   Finish ${f(a.finish)}${a.actualFinish ? ' A' : ''}`,
+    `Orig. Dur ${d(a.originalDuration)}   Rem. Dur ${d(a.remainingDuration)}   % ${Math.round(percentComplete(a, p.project))}`,
+    `Total Float ${d(a.totalFloat)}   Free Float ${d(a.freeFloat)}${a.critical ? '   CRITICAL' : ''}`,
+  ].join('\n');
 }

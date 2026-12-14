@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import {
   DEFAULT_SCHEDULE_OPTIONS,
+  ENTERPRISE_KEYS,
+  type ResourceCurve,
   dcmaCheck,
   earnedValue,
   exportXer,
@@ -86,6 +88,7 @@ app.get('/api/projects', wrap(() =>
   store.listProjects().map((p) => ({
     id: p.id, code: p.code, name: p.name, plannedStart: p.plannedStart, dataDate: p.dataDate,
     scheduledFinish: p.scheduledFinish, mustFinishBy: p.mustFinishBy, activityCount: p.activities.length, lastScheduled: p.lastScheduled,
+    epsId: p.epsId ?? null, status: p.status ?? 'Active', percentComplete: p.summary?.percentComplete ?? null,
   })),
 ));
 app.post('/api/projects', wrap((req) => {
@@ -184,6 +187,10 @@ app.get('/api/baselines/:bid', wrap((req) => store.getBaseline(req.params.bid)))
 app.post('/api/projects/:id/baselines', wrap((req) => {
   const p = mustProject(req.params.id);
   const name = (req.body?.name as string) || `${p.code} BL ${new Date().toISOString().slice(0, 10)}`;
+  // Admin → Admin Preferences → maximum baselines per project
+  const max = (store.getDict('adminPreferences') as { maxBaselines?: number } | null)?.maxBaselines;
+  if (max && store.listBaselines(p.id).length >= max)
+    throw Object.assign(new Error(`This project already has ${max} baselines (the limit in Admin → Admin Preferences). Delete one first.`), { status: 400 });
   return store.saveBaseline(makeBaseline(p, randomUUID(), name));
 }));
 app.put('/api/projects/:id/baseline', wrap((req) => {
@@ -210,11 +217,23 @@ app.get('/api/projects/:id/histogram/:rid', wrap((req) => {
   const p = mustProject(req.params.id);
   const r = store.listResources().find((x) => x.id === req.params.rid);
   if (!r) throw Object.assign(new Error('Resource not found'), { status: 404 });
-  return resourceHistogram(p, r, store.listCalendars(), (req.query.interval as Interval) || 'Week');
+  return resourceHistogram(p, r, store.listCalendars(), (req.query.interval as Interval) || 'Week', (store.getDict('resourceCurves') as ResourceCurve[] | null) || []);
 }));
 app.get('/api/projects/:id/dcma', wrap((req) => {
   const p = mustProject(req.params.id);
   return dcmaCheck(p, store.listCalendars(), baselineOf(p));
+}));
+
+// ---------- enterprise dictionaries (EPS, OBS, roles, codes, curves, currencies, …) ----------
+const dictKey = (k: string) => {
+  if (!(ENTERPRISE_KEYS as readonly string[]).includes(k)) throw Object.assign(new Error('Unknown dictionary'), { status: 404 });
+  return k;
+};
+app.get('/api/enterprise', wrap(() => Object.fromEntries(ENTERPRISE_KEYS.map((k) => [k, store.getDict(k)]))));
+app.get('/api/enterprise/:key', wrap((req) => store.getDict(dictKey(req.params.key))));
+app.put('/api/enterprise/:key', wrap((req) => {
+  store.saveDict(dictKey(req.params.key), req.body);
+  return { ok: true };
 }));
 
 // ---------- enterprise data ----------

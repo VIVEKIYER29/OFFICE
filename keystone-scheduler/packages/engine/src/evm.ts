@@ -1,5 +1,5 @@
 import { DAY, fromMin, toMin, workBetween } from './calendar';
-import type { Activity, Assignment, Baseline, BaselineActivity, Calendar, Project, Resource } from './types';
+import { BUILTIN_CURVES, type Activity, type Assignment, type Baseline, type BaselineActivity, type Calendar, type Project, type Resource, type ResourceCurve } from './types';
 
 export const assignmentBudgetCost = (x: Assignment) => x.budgetedUnits * x.pricePerUnit;
 export const assignmentActualCost = (x: Assignment) => x.actualUnits * x.pricePerUnit;
@@ -98,7 +98,7 @@ export function buckets(from: number, to: number, interval: Interval): Bucket[] 
 }
 
 /** Distribute `amount` linearly over working time between start and finish into buckets (adds into `into`). */
-export function spread(cal: Calendar, start: number, finish: number, amount: number, bks: Bucket[], into: number[]) {
+export function spread(cal: Calendar, start: number, finish: number, amount: number, bks: Bucket[], into: number[], curve?: number[] | null) {
   if (!amount) return;
   const total = workBetween(cal, start, finish);
   if (total <= 0) {
@@ -109,9 +109,35 @@ export function spread(cal: Calendar, start: number, finish: number, amount: num
   bks.forEach((b, i) => {
     const s = Math.max(b.s, start);
     const e = Math.min(b.e, finish);
-    if (e > s) into[i] += (amount * workBetween(cal, s, e)) / total;
+    if (e <= s) return;
+    if (!curve) into[i] += (amount * workBetween(cal, s, e)) / total;
+    else into[i] += amount * (curveCumulative(curve, workBetween(cal, start, e) / total) - curveCumulative(curve, workBetween(cal, start, s) / total));
   });
 }
+
+// --------------------------------------------------------------------------------------------
+// Resource curves
+// --------------------------------------------------------------------------------------------
+/** share of the total (0..1) reached at fraction x (0..1) of the duration, for a 21-point density curve */
+export function curveCumulative(values: number[] | null | undefined, x: number): number {
+  if (!values || values.length < 2) return Math.max(0, Math.min(1, x));
+  const n = values.length - 1;
+  const seg = (i: number) => (Math.max(0, values[i]) + Math.max(0, values[i + 1])) / 2 / n; // trapezoid area of segment i
+  let total = 0;
+  for (let i = 0; i < n; i++) total += seg(i);
+  if (total <= 0) return Math.max(0, Math.min(1, x));
+  const xx = Math.max(0, Math.min(1, x)) * n;
+  let acc = 0;
+  const k = Math.min(n - 1, Math.floor(xx));
+  for (let i = 0; i < k; i++) acc += seg(i);
+  // partial segment (linear density between the two points)
+  const t = xx - k;
+  const v0 = Math.max(0, values[k]);
+  const v1 = Math.max(0, values[k + 1]);
+  acc += ((v0 + (v0 + (v1 - v0) * t)) / 2) * t * (1 / n);
+  return Math.max(0, Math.min(1, acc / total));
+}
+
 
 // --------------------------- Baselines ---------------------------
 export function makeBaseline(p: Project, id: string, name: string): Baseline {
@@ -330,7 +356,9 @@ export function resourceHistogram(
   res: Resource,
   calendars: Calendar[],
   interval: Interval = 'Week',
+  curves: ResourceCurve[] = [],
 ): HistogramResult {
+  const curveOf = (x: Assignment) => (x.curveId ? [...BUILTIN_CURVES, ...curves].find((c) => c.id === x.curveId)?.values ?? null : null);
   const calMap = new Map(calendars.map((c) => [c.id, c]));
   const def = calMap.get(p.defaultCalendarId) || calendars[0];
   const dd = toMin(p.dataDate);
@@ -350,9 +378,10 @@ export function resourceHistogram(
     const a = acts.get(x.activityId);
     if (!a || !a.start || !a.finish) continue;
     const c = calMap.get(a.calendarId) || def;
-    if (a.actualStart) spread(c, toMin(a.actualStart), a.actualFinish ? toMin(a.actualFinish) : dd, x.actualUnits, bks, act);
-    if (a.status !== 'Completed' && a.earlyStart && a.earlyFinish) spread(c, toMin(a.earlyStart), toMin(a.earlyFinish), x.remainingUnits, bks, rem);
-    spread(c, toMin(a.start), toMin(a.finish), x.budgetedUnits, bks, bud);
+    const cv = curveOf(x);
+    if (a.actualStart) spread(c, toMin(a.actualStart), a.actualFinish ? toMin(a.actualFinish) : dd, x.actualUnits, bks, act, cv);
+    if (a.status !== 'Completed' && a.earlyStart && a.earlyFinish) spread(c, toMin(a.earlyStart), toMin(a.earlyFinish), x.remainingUnits, bks, rem, cv);
+    spread(c, toMin(a.start), toMin(a.finish), x.budgetedUnits, bks, bud, cv);
   }
   const rc = (res.calendarId && calMap.get(res.calendarId)) || def;
   return {

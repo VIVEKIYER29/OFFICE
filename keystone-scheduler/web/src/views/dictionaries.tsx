@@ -15,15 +15,15 @@ import { Modal } from '../App';
 import { fmtField, uid } from '../util';
 
 // ---------------------------------------------------------------- Activity codes
-export function CodesDialog(props: { project: Project; onSave: (types: ActivityCodeType[]) => void; onClose: () => void }) {
-  const [types, setTypes] = useState<ActivityCodeType[]>(structuredClone(props.project.codeTypes || []));
+export function CodesDialog(props: { project?: Project; types?: ActivityCodeType[]; title?: string; onSave: (types: ActivityCodeType[]) => void; onClose: () => void }) {
+  const [types, setTypes] = useState<ActivityCodeType[]>(structuredClone(props.types ?? props.project?.codeTypes ?? []));
   const [sel, setSel] = useState<string | null>(types[0]?.id ?? null);
   const t = types.find((x) => x.id === sel);
   const setT = (patch: Partial<ActivityCodeType>) => setTypes(types.map((x) => (x.id === sel ? { ...x, ...patch } : x)));
-  const usage = (valueId: string) => props.project.activities.filter((a) => Object.values(a.codes || {}).includes(valueId)).length;
+  const usage = (valueId: string) => (props.project?.activities || []).filter((a) => Object.values(a.codes || {}).includes(valueId)).length;
   return (
     <Modal
-      title="Activity Codes"
+      title={props.title ?? 'Activity Codes'}
       width={860}
       onClose={props.onClose}
       footer={

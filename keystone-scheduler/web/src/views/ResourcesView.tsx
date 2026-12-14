@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import type { Calendar, HistogramResult, Resource, ResourceType } from '@keystone/engine';
+import type { ActivityCodeType, AdminCategories, AdminPreferences, Calendar, HistogramResult, Resource, ResourceShift, ResourceType, Role } from '@keystone/engine';
+import { useDict } from './p6common';
 import { api } from '../api';
 import type { Notify } from '../App';
 import { fmtDate, round, uid } from '../util';
@@ -16,6 +17,17 @@ export function ResourcesView(props: { resources: Resource[]; calendars: Calenda
   }, [props.projectId, sel, interval, props.resources]);
 
   const edit = (id: string, patch: Partial<Resource>) => setRows(rows.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+  const roles = useDict<Role[]>('roles');
+  const shifts = useDict<ResourceShift[]>('resourceShifts');
+  const codeTypes = useDict<ActivityCodeType[]>('resourceCodes');
+  const uom = useDict<AdminCategories>('adminCategories').unitsOfMeasure;
+  const prefs = useDict<AdminPreferences>('adminPreferences');
+  const cur = rows.find((r) => r.id === sel);
+  const setNow = (r: Resource, patch: Partial<Resource>) => {
+    const n = { ...r, ...patch };
+    edit(r.id, patch);
+    save(n);
+  };
   const save = async (r: Resource) => {
     try {
       await api.saveResource(r);
@@ -29,7 +41,7 @@ export function ResourcesView(props: { resources: Resource[]; calendars: Calenda
     <>
       <div className="toolbar">
         <button className="btn primary" onClick={async () => {
-          const r: Resource = { id: uid(), code: 'RES-' + (rows.length + 1), name: 'New Resource', type: 'Labor', unitOfMeasure: 'h', pricePerUnit: 0, maxUnitsPerHour: 1, calendarId: null };
+          const r: Resource = { id: uid(), code: 'RES-' + (rows.length + 1), name: 'New Resource', type: 'Labor', unitOfMeasure: 'h', pricePerUnit: prefs.defaultPrice || 0, maxUnitsPerHour: 1, calendarId: null };
           await api.saveResource(r);
           props.reload();
           setSel(r.id);
@@ -50,7 +62,7 @@ export function ResourcesView(props: { resources: Resource[]; calendars: Calenda
         <div className="card" style={{ padding: 0 }}>
           <table className="dt">
             <thead>
-              <tr><th>Resource ID</th><th>Resource Name</th><th>Type</th><th>Unit of Measure</th><th className="num">Price / Unit</th><th className="num">Max Units / Time (per hour)</th><th>Calendar</th></tr>
+              <tr><th>Resource ID</th><th>Resource Name</th><th>Type</th><th>Unit of Measure</th><th className="num">Price / Unit</th><th className="num">Max Units / Time (per hour)</th><th>Calendar</th><th>Primary Role</th></tr>
             </thead>
             <tbody>
               {rows.map((r) => (
@@ -62,7 +74,7 @@ export function ResourcesView(props: { resources: Resource[]; calendars: Calenda
                       <option>Labor</option><option>Nonlabor</option><option>Material</option>
                     </select>
                   </td>
-                  <td><input className="in" value={r.unitOfMeasure} onChange={(e) => edit(r.id, { unitOfMeasure: e.target.value })} onBlur={() => save(r)} /></td>
+                  <td><input className="in" list="uom-list" value={r.unitOfMeasure} onChange={(e) => edit(r.id, { unitOfMeasure: e.target.value })} onBlur={() => save(r)} /></td>
                   <td className="num"><input className="in" type="number" value={r.pricePerUnit} onChange={(e) => edit(r.id, { pricePerUnit: Number(e.target.value) })} onBlur={() => save(r)} /></td>
                   <td className="num"><input className="in" type="number" step="0.1" value={r.maxUnitsPerHour} onChange={(e) => edit(r.id, { maxUnitsPerHour: Number(e.target.value) })} onBlur={() => save(r)} /></td>
                   <td>
@@ -71,11 +83,47 @@ export function ResourcesView(props: { resources: Resource[]; calendars: Calenda
                       {props.calendars.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                     </select>
                   </td>
+                  <td>
+                    <select className="in" value={r.roleId || ''} onChange={(e) => setNow(r, { roleId: e.target.value || null })}>
+                      <option value="">—</option>
+                      {roles.map((ro) => <option key={ro.id} value={ro.id}>{ro.name}</option>)}
+                    </select>
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
+          <datalist id="uom-list">{uom.map((u) => <option key={u} value={u} />)}</datalist>
         </div>
+        {cur && (
+          <div className="card">
+            <h3 style={{ marginTop: 0 }}>{cur.code} — {cur.name}</h3>
+            <div className="form">
+              <label>
+                <span>Shift (Enterprise → Resource Shifts)</span>
+                <select className="in" value={cur.shiftId || ''} onChange={(e) => setNow(cur, { shiftId: e.target.value || null })}>
+                  <option value="">None</option>
+                  {shifts.map((x) => <option key={x.id} value={x.id}>{x.name} ({x.periods.map((p) => `${p.startHour}:00×${p.maxUnits}`).join(', ')})</option>)}
+                </select>
+              </label>
+              {codeTypes.map((t) => (
+                <label key={t.id}>
+                  <span>{t.name}</span>
+                  <select className="in" value={cur.codes?.[t.id] || ''} onChange={(e) => {
+                    const codes = { ...(cur.codes || {}) };
+                    if (e.target.value) codes[t.id] = e.target.value;
+                    else delete codes[t.id];
+                    setNow(cur, { codes });
+                  }}>
+                    <option value="">—</option>
+                    {t.values.map((v) => <option key={v.id} value={v.id}>{v.code} – {v.description}</option>)}
+                  </select>
+                </label>
+              ))}
+              {!codeTypes.length && <p className="muted">Define resource codes in Enterprise → Resource Codes to classify resources (trade, discipline, owner…).</p>}
+            </div>
+          </div>
+        )}
         <div className="card">
           <div className="inline" style={{ justifyContent: 'space-between' }}>
             <h3 style={{ margin: 0 }}>Resource Usage Profile {hist ? `— ${hist.resource.code}` : ''} <span className="muted" style={{ fontWeight: 400 }}>(open project)</span></h3>

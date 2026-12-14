@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { DEFAULT_PROJECT_DEFAULTS, nextActivityId, type Calendar, type Project, type ProjectDefaults } from '@keystone/engine';
-import { dateOnly, fmtDate } from '../util';
+import { activityCosts, DEFAULT_PROJECT_DEFAULTS, nextActivityId, type ActivityCodeType, type Calendar, type Currency, type FundingAssignment, type Project, type ProjectDefaults, type TreeItem } from '@keystone/engine';
+import { dateOnly, fmtDate, money, round, uid } from '../util';
+import { useDict } from './p6common';
 
-type Tab = 'general' | 'dates' | 'notebook' | 'defaults' | 'settings';
+type Tab = 'general' | 'dates' | 'notebook' | 'defaults' | 'settings' | 'codes' | 'funding';
 
 /**
  * P6-style project details (Projects window bottom panel): General, Dates, Notebook, Defaults, Settings.
@@ -14,6 +15,20 @@ export function ProjectDetails(props: { project: Project; calendars: Calendar[];
   const d: ProjectDefaults = { ...DEFAULT_PROJECT_DEFAULTS, ...(p.defaults || {}) };
   const setD = (patch: Partial<ProjectDefaults>) => onChange({ defaults: { ...d, ...patch } });
   const so = p.scheduleOptions;
+  const eps = useDict<TreeItem[]>('eps');
+  const obs = useDict<TreeItem[]>('obs');
+  const currencies = useDict<Currency[]>('currencies');
+  const pcodes = useDict<ActivityCodeType[]>('projectCodes');
+  const sources = useDict<TreeItem[]>('fundingSources');
+  const indent = (items: TreeItem[]) => {
+    const out: { it: TreeItem; d: number }[] = [];
+    const walk = (pid: string | null, d: number) => items.filter((x) => (x.parentId ?? null) === pid).forEach((it) => (out.push({ it, d }), walk(it.id, d + 1)));
+    walk(null, 0);
+    return out;
+  };
+  const budget = p.activities.reduce((t, a) => t + activityCosts(p, a.id).budget, 0);
+  const funding = p.funding || [];
+  const setF = (f: FundingAssignment[]) => onChange({ funding: f });
   const actualStart = p.activities.map((a) => a.actualStart).filter(Boolean).sort()[0] ?? null;
   const allDone = p.activities.length > 0 && p.activities.every((a) => a.status === 'Completed');
   const actualFinish = allDone ? p.activities.map((a) => a.actualFinish).filter(Boolean).sort().slice(-1)[0] ?? null : null;
@@ -26,6 +41,8 @@ export function ProjectDetails(props: { project: Project; calendars: Calendar[];
     ['notebook', 'Notebook'],
     ['defaults', 'Defaults'],
     ['settings', 'Settings'],
+    ['codes', 'Codes'],
+    ['funding', 'Funding'],
   ];
   return (
     <div className="pdetails">
@@ -45,14 +62,81 @@ export function ProjectDetails(props: { project: Project; calendars: Calendar[];
                 {['Planned', 'Active', 'Inactive', 'What-If'].map((x) => <option key={x}>{x}</option>)}
               </select>
             </label>
-            <label><span>Responsible Manager</span><input className="in" value={p.responsibleManager || ''} onChange={(e) => onChange({ responsibleManager: e.target.value })} /></label>
+            <label>
+              <span>EPS</span>
+              <select className="in" value={p.epsId || ''} onChange={(e) => onChange({ epsId: e.target.value || null })}>
+                <option value="">— (not in an EPS node)</option>
+                {indent(eps).map(({ it, d }) => <option key={it.id} value={it.id}>{'\u00a0\u00a0'.repeat(d)}{it.code ? `${it.code} ` : ''}{it.name}</option>)}
+              </select>
+            </label>
+            <label>
+              <span>Responsible Manager (OBS)</span>
+              {obs.length ? (
+                <select className="in" value={p.obsId || ''} onChange={(e) => onChange({ obsId: e.target.value || null, responsibleManager: obs.find((o) => o.id === e.target.value)?.name ?? p.responsibleManager })}>
+                  <option value="">{p.responsibleManager || '—'}</option>
+                  {indent(obs).map(({ it, d }) => <option key={it.id} value={it.id}>{'\u00a0\u00a0'.repeat(d)}{it.name}</option>)}
+                </select>
+              ) : (
+                <input className="in" value={p.responsibleManager || ''} onChange={(e) => onChange({ responsibleManager: e.target.value })} placeholder="define the OBS in Enterprise → OBS" />
+              )}
+            </label>
             <label><span>Client</span><input className="in" value={p.client || ''} onChange={(e) => onChange({ client: e.target.value })} /></label>
             <label><span>Location</span><input className="in" value={p.location || ''} onChange={(e) => onChange({ location: e.target.value })} /></label>
-            <label><span>Currency</span><input className="in" value={p.currency || ''} onChange={(e) => onChange({ currency: e.target.value })} /></label>
+            <label>
+              <span>Currency</span>
+              <input className="in" list="cur-list" value={p.currency || ''} onChange={(e) => onChange({ currency: e.target.value })} />
+              <datalist id="cur-list">{currencies.map((c) => <option key={c.id} value={c.symbol}>{c.code} – {c.name}</option>)}</datalist>
+            </label>
             <label style={{ gridColumn: '1 / -1' }}>
               <span>Description</span>
               <textarea className="in" rows={props.compact ? 2 : 3} value={p.description || ''} onChange={(e) => onChange({ description: e.target.value })} />
             </label>
+          </div>
+        )}
+        {tab === 'codes' && (
+          <div className="form">
+            {pcodes.map((t) => (
+              <label key={t.id}>
+                <span>{t.name}</span>
+                <select className="in" value={p.projectCodes?.[t.id] || ''} onChange={(e) => {
+                  const c = { ...(p.projectCodes || {}) };
+                  if (e.target.value) c[t.id] = e.target.value;
+                  else delete c[t.id];
+                  onChange({ projectCodes: c });
+                }}>
+                  <option value="">—</option>
+                  {t.values.map((v) => <option key={v.id} value={v.id}>{v.code} – {v.description}</option>)}
+                </select>
+              </label>
+            ))}
+            {!pcodes.length && <p className="muted">No project codes yet – define them in Enterprise → Project Codes (e.g. Region, Client type, Contract form).</p>}
+          </div>
+        )}
+        {tab === 'funding' && (
+          <div>
+            <table className="dt le">
+              <thead><tr><th>Funding Source</th><th className="num">Amount</th><th className="num">Fund Share %</th><th /></tr></thead>
+              <tbody>
+                {funding.map((f, i) => (
+                  <tr key={f.id}>
+                    <td>
+                      <select className="in" value={f.sourceId} onChange={(e) => setF(funding.map((x, j) => (j === i ? { ...x, sourceId: e.target.value } : x)))}>
+                        {indent(sources).map(({ it, d }) => <option key={it.id} value={it.id}>{'\u00a0\u00a0'.repeat(d)}{it.name}</option>)}
+                      </select>
+                    </td>
+                    <td className="num"><input className="in" type="number" value={f.amount} onChange={(e) => setF(funding.map((x, j) => (j === i ? { ...x, amount: Number(e.target.value) } : x)))} /></td>
+                    <td className="num">{budget > 0 ? round((f.amount / budget) * 100, 1) : '—'}</td>
+                    <td><button className="btn danger" onClick={() => setF(funding.filter((_, j) => j !== i))}>✕</button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="inline" style={{ marginTop: 6 }}>
+              <button className="btn" disabled={!sources.length} onClick={() => setF([...funding, { id: uid(), sourceId: sources[0].id, amount: 0 }])}>+ Add funding</button>
+              <span className="muted">
+                {sources.length ? <>Total funded {money(funding.reduce((t, f) => t + f.amount, 0), p.currency)} of budget {money(budget, p.currency)}</> : 'Define funding sources in Enterprise → Funding Sources.'}
+              </span>
+            </div>
           </div>
         )}
         {tab === 'dates' && (

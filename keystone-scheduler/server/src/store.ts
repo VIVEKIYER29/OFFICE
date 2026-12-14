@@ -20,6 +20,9 @@ export interface KeystoneStore {
   deleteBaseline(id: string): void;
   saveLog(projectId: string, log: LogEntry[]): void;
   getLog(projectId: string): LogEntry[];
+  /** enterprise dictionaries (EPS, OBS, roles, codes, curves, currencies, …) stored by key */
+  getDict(key: string): unknown;
+  saveDict(key: string, value: unknown): void;
 }
 
 type Table<T> = Record<string, T>;
@@ -29,6 +32,7 @@ interface Data {
   resources: Table<Resource>;
   baselines: Table<Baseline>;
   logs: Table<LogEntry[]>;
+  dicts: Table<unknown>;
 }
 
 /**
@@ -57,6 +61,7 @@ export class JsonStore implements KeystoneStore {
       resources: load('resources'),
       baselines: load('baselines'),
       logs: load('logs'),
+      dicts: load('dicts'),
     };
   }
   private flush(name: keyof Data) {
@@ -142,5 +147,14 @@ export class JsonStore implements KeystoneStore {
   }
   getLog(projectId: string) {
     return this.clone(this.d.logs[projectId] || []);
+  }
+
+  getDict(key: string) {
+    const v = this.d.dicts[key];
+    return v === undefined ? null : this.clone(v);
+  }
+  saveDict(key: string, value: unknown) {
+    this.d.dicts[key] = this.clone(value);
+    this.flush('dicts');
   }
 }
