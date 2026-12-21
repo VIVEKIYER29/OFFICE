@@ -146,6 +146,10 @@ export interface Layout {
   bottom?: 'details' | 'usage';
   /** Activity Usage Spreadsheet: fields (USAGE_FIELDS keys), time interval, column width */
   usage?: { fields: string[]; interval: 'Day' | 'Week' | 'Month' | 'Quarter' | 'Year'; colWidth?: number };
+  /** height of the bottom pane (Activity Table + Usage Spreadsheet), px */
+  bottomHeight?: number;
+  /** WBS band colours: P6 classic (navy / green / maroon / blue / red …) or light */
+  bandStyle?: 'classic' | 'light';
 }
 
 /** Work interval in minutes from midnight, e.g. {start: 480, end: 720} = 08:00-12:00 */

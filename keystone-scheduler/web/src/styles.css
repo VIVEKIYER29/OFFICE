@@ -331,3 +331,24 @@ tr.driving-row td { background: #fff7ee; }
 .ufd-arrows, .ufd-move { display: flex; flex-direction: column; gap: 6px; justify-content: center; }
 .ufd-btns { display: flex; flex-direction: column; gap: 6px; }
 .ufd-sel > .inline { padding: 6px 8px; border-top: 1px solid var(--line); background: #fafbfc; flex-wrap: wrap; white-space: nowrap; margin-top: 0 !important; }
+
+/* ---- WBS bands: P6 classic colours by level (project row = level 0) ---- */
+.bands-classic .grid .r.wbs.d0, .bands-classic .usage .ur.grp.d0 { background: #0b2a6f; color: #fff; }
+.bands-classic .grid .r.wbs.d1, .bands-classic .usage .ur.grp.d1 { background: #138a36; color: #fff; }
+.bands-classic .grid .r.wbs.d2, .bands-classic .usage .ur.grp.d2 { background: #7d0d3d; color: #fff; }
+.bands-classic .grid .r.wbs.d3, .bands-classic .usage .ur.grp.d3 { background: #1a7cc0; color: #fff; }
+.bands-classic .grid .r.wbs.d4, .bands-classic .usage .ur.grp.d4 { background: #e3141c; color: #fff; }
+.bands-classic .grid .r.wbs.d5, .bands-classic .usage .ur.grp.d5 { background: #6b3fa0; color: #fff; }
+.bands-classic .grid .r.wbs.d6, .bands-classic .usage .ur.grp.d6 { background: #c26a00; color: #fff; }
+.bands-classic .grid .r.wbs.d7, .bands-classic .usage .ur.grp.d7 { background: #2f4f4f; color: #fff; }
+.bands-classic .grid .r.wbs.d8, .bands-classic .usage .ur.grp.d8 { background: #8b4513; color: #fff; }
+.bands-classic .grid .r.wbs .num, .bands-classic .grid .r.wbs div { color: inherit; }
+.bands-classic .grid .r.wbs.d0 { font-size: 1.08em; }
+.bands-classic .grid .r.wbs.sel, .bands-classic .usage .ur.grp.sel { box-shadow: inset 0 0 0 2px #ffd400; }
+.bands-classic .usage .ur.grp .uc.sticky { background: inherit; }
+.bands-classic .grid .r.wbs .tw { color: #fff; }
+.bands-light .grid .r.wbs.d0 { background: #dfe6f1; }
+.hdiv { height: 5px; flex: none; cursor: row-resize; background: var(--line); }
+.hdiv:hover { background: var(--accent); }
+.bottom-split { flex: none; border-top: 1px solid var(--line); }
+.bands-classic .usage .ur.grp .uc.lab .ul { color: inherit; }

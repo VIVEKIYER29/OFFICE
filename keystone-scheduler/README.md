@@ -145,8 +145,12 @@ TCPI, VAC, BEI. With no baseline assigned, the current project acts as its own b
 - **Admin**: Admin Preferences (hours/day for new calendars, maximum baselines per project, default resource price), **Admin Categories** (baseline types, expense categories, document categories / status, risk types, units of measure, notebook topics), **Currencies**, **Financial Period Calendars** (generate monthly / weekly periods).
 - Enterprise dictionaries are stored on the server (`GET/PUT /api/enterprise/:key`) and shared by all projects.
 
+**Project row and WBS bands**
+- With WBS grouping, the project itself is the top row (Project ID and name) and rolls up every activity and WBS beneath it — dates, durations, % complete, costs, earned value and the spreadsheet values. Collapse it to see the project total on one line.
+- WBS bands use P6 classic level colours (project navy, then green, maroon, blue, red…); View → WBS Band Colours switches to light bands.
+
 **Activity Usage Spreadsheet (P6 time-phased view)**
-- View → Show on Top → *Activity Table and Activity Usage Spreadsheet* (or the toolbar Usage button) puts a time-phased spreadsheet beside the table in place of the Gantt chart. View → Show on Bottom → *Activity Usage Spreadsheet* shows it for the selected WBS (with its activities) or the selected activities.
+- **P6 bottom view**: View → Show on Bottom → *Activity Usage Spreadsheet* splits the bottom pane into the activity table (left) and the time-phased spreadsheet (right), under the table + Gantt chart on top — Gantt on the right, spreadsheet at the bottom, activity entry on the left. The two bottom halves scroll together; drag the bar above to resize. View → Show on Top can also put the spreadsheet beside the table instead of the Gantt chart.
 - Right-click the spreadsheet → **Spreadsheet Fields…** opens the P6 Fields dialog: Available Options grouped **Cumulative / Time Interval** × **Costs / Earned Value / Financial Period Value / Units**, ▶ ▶▶ ◀ ◀◀ to add and remove, ▲▼ to order, OK / Cancel / Apply / Default.
   - Costs: Actual, At Completion, BL Project Actual, BL Project, BL1 Actual, BL1, Budgeted, Remaining, Remaining Late — each for Expense, Labor, Material, Nonlabor and Total.
   - Units: the same measures for Labor and Nonlabor units.

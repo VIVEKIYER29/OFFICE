@@ -95,6 +95,8 @@ import {
   type FindState,
 } from './toolDialogs';
 
+/** id of the project row on top of the WBS */
+export const PROJ_ROW = '__project';
 export type Row =
   | { kind: 'group'; id: string; label: string; depth: number; start: string | null; finish: string | null; acts: Activity[]; color?: string; node?: WBSNode }
   | { kind: 'act'; act: Activity; depth: number };
@@ -167,6 +169,9 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
   const frozenOrder = useRef<Map<string, number> | null>(null);
   const [, setPrefsTick] = useState(0);
   const curves = useDict<ResourceCurve[]>('resourceCurves');
+  const bLeftRef = useRef<HTMLDivElement>(null);
+  const bRightRef = useRef<HTMLDivElement>(null);
+  const [liveBottomH, setLiveBottomH] = useState<number | null>(null);
   useEffect(() => {
     loadEnterprise();
   }, []);
@@ -333,8 +338,12 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
         if (!all.length && filtering) out.length = idx;
         return all;
       };
-      (byWbs.get(null) || []).forEach((a) => out.push({ kind: 'act', act: a, depth: 0 }));
-      for (const w of kids(null)) walk(w, 0);
+      // the project itself is the top WBS row: the roll-up of every activity (as in P6)
+      out.push({ kind: 'group', id: PROJ_ROW, label: `${project.code}  ${project.name}`, depth: 0, ...span(acts), acts });
+      if (!collapsed.has(PROJ_ROW)) {
+        (byWbs.get(null) || []).forEach((a) => out.push({ kind: 'act', act: a, depth: 1 }));
+        for (const w of kids(null)) walk(w, 1);
+      }
       return out;
     }
     // group by code or field
@@ -1476,6 +1485,13 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
         ],
       },
       { ico: 'font', label: 'Table Font and Row', action: () => setDialog('font') },
+      {
+        label: 'WBS Band Colours',
+        sub: [
+          { label: 'P6 Classic (navy, green, maroon, blue, red…)', tick: (layout.bandStyle ?? 'classic') === 'classic', action: () => setLayout({ bandStyle: 'classic' }) },
+          { label: 'Light', tick: layout.bandStyle === 'light', action: () => setLayout({ bandStyle: 'light' }) },
+        ],
+      },
       '-',
       dis('Activity Network'),
       dis('Arrange Children'),
@@ -1635,6 +1651,29 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
       { label: 'Export XER', action: exportXer },
     ],
   };
+  /** bottom view: table on the left, Activity Usage Spreadsheet on the right, scrolling together */
+  const bottomH = liveBottomH ?? layout.bottomHeight ?? 300;
+  const bRow = Math.max(24, usageCfg.fields.length * 15 + 6);
+  const syncPair = (from: React.RefObject<HTMLDivElement>, to: React.RefObject<HTMLDivElement>) => {
+    const a = from.current;
+    const b = to.current;
+    if (a && b && b.scrollTop !== a.scrollTop) b.scrollTop = a.scrollTop;
+  };
+  const startHDiv = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const y0 = e.clientY;
+    const h0 = bottomH;
+    let h = h0;
+    const mv = (ev: MouseEvent) => setLiveBottomH((h = Math.max(110, Math.min(window.innerHeight - 260, h0 - (ev.clientY - y0)))));
+    const up = () => {
+      window.removeEventListener('mousemove', mv);
+      window.removeEventListener('mouseup', up);
+      setLiveBottomH(null);
+      setLayout({ bottomHeight: Math.round(h) });
+    };
+    window.addEventListener('mousemove', mv);
+    window.addEventListener('mouseup', up);
+  };
   const usageCtx = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
@@ -1774,15 +1813,6 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
     ],
   ];
   const counts = registerCounts(project);
-  /** bottom Activity Usage Spreadsheet: the selected WBS (with its activities) or the selected activities */
-  const bottomRows: Row[] = (() => {
-    if (sel?.kind === 'group') {
-      const g = rows.find((r) => r.kind === 'group' && r.id === sel.id);
-      if (g && g.kind === 'group') return [g, ...g.acts.filter((a) => a.type !== 'WBSSummary').map((a): Row => ({ kind: 'act', act: a, depth: g.depth + 1 }))];
-    }
-    const ids = selIds.length > 1 ? inRowOrder(selIds) : selActId ? [selActId] : [];
-    return ids.map((id) => project.activities.find((a) => a.id === id)).filter((a): a is Activity => !!a).map((a): Row => ({ kind: 'act', act: a, depth: 0 }));
-  })();
 
   keyActions.current = {
     find: () => setXd({ k: 'find' }),
@@ -1797,7 +1827,7 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
     selectAll,
   };
   return (
-    <div className="workspace" style={{ ['--row' as string]: `${effRow}px`, ['--grid-font' as string]: `${layout.fontSize ?? 12}px` } as React.CSSProperties}>
+    <div className={'workspace bands-' + (layout.bandStyle ?? 'classic')} style={{ ['--row' as string]: `${effRow}px`, ['--grid-font' as string]: `${layout.fontSize ?? 12}px` } as React.CSSProperties}>
       <div className="menubar" onMouseDown={(e) => e.stopPropagation()}>
         {TOP_MENUS.map((m) => (
           <button
@@ -1904,13 +1934,14 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
                             {r.color && <span className="ico" style={{ background: r.color, borderRadius: 2 }} />}
                             {isWbs && editing?.id === r.id && editing.k === 'code' ? (
                               <CellInput init={r.node!.code} onDone={(v2) => (setEditing(null), setProject((p) => ({ ...p, wbs: p.wbs.map((w) => (w.id === r.id ? { ...w, code: v2 } : w)) })))} onCancel={() => setEditing(null)} />
-                            ) : isWbs && cols[1]?.key === 'name' ? (
-                              r.node!.code
+                            ) : (isWbs || r.id === PROJ_ROW) && cols[1]?.key === 'name' ? (
+                              r.node ? r.node.code : project.code
                             ) : (
                               r.label
                             )}
                           </span>
                         );
+                      else if (c.key === 'name' && r.id === PROJ_ROW) v = project.name;
                       else if (c.key === 'name' && isWbs)
                         v = editing?.id === r.id && editing.k === 'name' ? (
                           <CellInput init={r.node!.name} onDone={(v2) => (setEditing(null), setProject((p) => ({ ...p, wbs: p.wbs.map((w) => (w.id === r.id ? { ...w, name: v2 } : w)) })))} onCancel={() => setEditing(null)} />
@@ -2066,24 +2097,74 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
         </div>
         )}
       </div>
-      {panes.details && layout.bottom === 'usage' && bottomRows.length > 0 && (
-        <div className="bottom-usage" onContextMenu={usageCtx}>
-          <UsageSheet
-            rows={bottomRows}
-            project={project}
-            calendars={calendars}
-            resources={props.resources}
-            blProject={baselines[0]}
-            bl1={baselines[1] ?? baselines[0]}
-            curves={curves}
-            fields={usageCfg.fields}
-            interval={usageCfg.interval}
-            colWidth={usageCfg.colWidth}
-            rowHeight={Math.max(24, usageCfg.fields.length * 15 + 6)}
-            showNames
-            onContextMenu={usageCtx}
-          />
-        </div>
+      {panes.details && layout.bottom === 'usage' && (
+        <>
+          <div className="hdiv" onMouseDown={startHDiv} title="Drag to resize the bottom view" />
+          <div className="split bottom-split" style={{ height: bottomH, ['--row' as string]: `${bRow}px` } as React.CSSProperties}>
+            <div className="pane-left" ref={bLeftRef} style={{ width: tableW }} onScroll={() => syncPair(bLeftRef, bRightRef)}>
+              <div className="grid" style={{ width: gridW }}>
+                <div className="hdr">
+                  {LNW > 0 && <div className="hc ln" style={{ width: LNW }}>#</div>}
+                  {cols.map((c) => (
+                    <div key={c.key} className="hc" style={{ width: widthOf(c) }}>
+                      <span className="hl">{c.f.label}</span>
+                    </div>
+                  ))}
+                </div>
+                {rows.map((r) =>
+                  r.kind === 'group' ? (
+                    <div key={'bg' + r.id} className={`r wbs d${r.depth}${sel?.kind === 'group' && sel.id === r.id ? ' sel' : ''}`} onClick={() => (setSel({ kind: 'group', id: r.id }), setMulti([]))}>
+                      {LNW > 0 && <div className="ln" style={{ width: LNW }} />}
+                      {cols.map((c, i) => (
+                        <div key={c.key} className={c.f.type !== 'text' && c.f.type !== 'date' && c.f.type !== 'bool' ? 'num' : ''} style={{ width: widthOf(c) }}>
+                          {i === 0 ? (
+                            <span style={{ paddingLeft: r.depth * 12 }}>{r.node ? r.node.code : r.id === PROJ_ROW && cols[1]?.key === 'name' ? project.code : r.label}</span>
+                          ) : c.key === 'name' && r.id === PROJ_ROW ? (
+                            project.name
+                          ) : c.key === 'name' && r.node ? (
+                            r.node.name
+                          ) : (
+                            String(groupCell(c.f, r) ?? '')
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div key={'ba' + r.act.id} className={'r' + (selIds.includes(r.act.id) || sel?.id === r.act.id ? ' sel' : '') + (r.act.critical ? ' crit' : '')} onClick={(e) => selectRow(e, r.act.id)}>
+                      {LNW > 0 && <div className="ln" style={{ width: LNW }}>{lineNo.get(r.act.id)}</div>}
+                      {cols.map((c) => (
+                        <div key={c.key} className={(c.f.type !== 'text' && c.f.type !== 'date' && c.f.type !== 'bool' ? 'num' : '') + ' ro'} style={{ width: widthOf(c), paddingLeft: c.key === 'code' ? 6 + r.depth * 12 : undefined }}>
+                          {cellText(r.act, c.f)}
+                        </div>
+                      ))}
+                    </div>
+                  ),
+                )}
+              </div>
+              <div style={{ height: bRow * 2 }} />
+            </div>
+            <div className="divider" />
+            <div className="pane-right" ref={bRightRef} onScroll={() => syncPair(bRightRef, bLeftRef)}>
+              <UsageSheet
+                rows={rows}
+                project={project}
+                calendars={calendars}
+                resources={props.resources}
+                blProject={baselines[0]}
+                bl1={baselines[1] ?? baselines[0]}
+                curves={curves}
+                fields={usageCfg.fields}
+                interval={usageCfg.interval}
+                colWidth={usageCfg.colWidth}
+                rowHeight={bRow}
+                selectedId={sel?.id ?? null}
+                onSelect={(r) => setSel(r.kind === 'act' ? { kind: 'act', id: r.act.id } : { kind: 'group', id: r.id })}
+                onContextMenu={usageCtx}
+              />
+              <div style={{ height: bRow * 2 }} />
+            </div>
+          </div>
+        </>
       )}
       {selectedAct && panes.details && layout.bottom !== 'usage' && (
         <Details
