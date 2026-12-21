@@ -140,6 +140,12 @@ export interface Layout {
   progressLine?: boolean;
   /** View → Attachments → Curtain */
   curtains?: { id: string; from: string; to: string; color?: string; label?: string }[];
+  /** View → Show on Top: Gantt Chart or Activity Usage Spreadsheet beside the table */
+  topRight?: 'gantt' | 'usage';
+  /** View → Show on Bottom: Activity Details or Activity Usage Spreadsheet */
+  bottom?: 'details' | 'usage';
+  /** Activity Usage Spreadsheet: fields (USAGE_FIELDS keys), time interval, column width */
+  usage?: { fields: string[]; interval: 'Day' | 'Week' | 'Month' | 'Quarter' | 'Year'; colWidth?: number };
 }
 
 /** Work interval in minutes from midnight, e.g. {start: 480, end: 720} = 08:00-12:00 */

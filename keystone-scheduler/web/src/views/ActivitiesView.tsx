@@ -5,6 +5,13 @@ import {
   monitorThresholds,
   summarizeProject,
   type ExternalApp,
+  DEFAULT_USAGE_FIELDS,
+  sumUsage,
+  usageShortLabel,
+  usageSpread,
+  usageTotal,
+  type Interval,
+  type ResourceCurve,
   type FinancialPeriod,
   type StoredImage,
   EditError,
@@ -65,9 +72,10 @@ import { CodesDialog, CostAccountsDialog, UdfDialog } from './dictionaries';
 import { downloadText, excelValue, fmtDate, fmtField, money, newActivity, round, uid } from '../util';
 import { buildXlsx, downloadBytes, type Cell } from '../xlsx';
 import { Icon } from '../icons';
+import { UsageFieldsDialog, UsageSheet, USAGE_INTERVALS } from './UsageSheet';
 import { EnterpriseDialog, type EnterpriseKind } from './enterpriseDialogs';
 import { RegisterDialog, registerCounts, type RegisterKind } from './projectRegisters';
-import { getDict, ListEditor, loadEnterprise } from './p6common';
+import { getDict, ListEditor, loadEnterprise, useDict } from './p6common';
 import {
   ApplyActualsDialog,
   BottomLayoutDialog,
@@ -158,6 +166,7 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
   const [reorgOff, setReorgOff] = useState(false);
   const frozenOrder = useRef<Map<string, number> | null>(null);
   const [, setPrefsTick] = useState(0);
+  const curves = useDict<ResourceCurve[]>('resourceCurves');
   useEffect(() => {
     loadEnterprise();
   }, []);
@@ -1083,7 +1092,11 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
   if (!wheelTimer.current) ppdRef.current = effPpd;
 
   if (!project || !ctx) return <div className="page muted">Loading project…</div>;
-  setRowHeight(layout.rowHeight ?? 24);
+  /** Activity Usage Spreadsheet settings; taller rows so every field line fits (as in P6) */
+  const usageCfg = layout.usage ?? { fields: DEFAULT_USAGE_FIELDS, interval: 'Month' as Interval };
+  const topUsage = layout.topRight === 'usage';
+  const effRow = topUsage ? Math.max(layout.rowHeight ?? 24, usageCfg.fields.length * 15 + 6) : layout.rowHeight ?? 24;
+  setRowHeight(effRow);
   const LNW = layout.lineNumbers ? 40 : 0;
   const lineNo = new Map<string, number>();
   if (LNW) rows.forEach((r) => r.kind === 'act' && lineNo.set(r.act.id, lineNo.size + 1));
@@ -1317,6 +1330,17 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
     { label: 'Steps…', action: () => openDetailTab('steps') },
     { label: 'User Defined Fields…', action: () => openDetailTab('udfs') },
   ];
+  const usageItems: CtxItem[] = [
+    { ico: 'columns', label: 'Spreadsheet Fields…', action: () => setXd({ k: 'usageFields' }) },
+    {
+      label: 'Time Interval',
+      sub: USAGE_INTERVALS.map((iv) => ({ label: iv, tick: usageCfg.interval === iv, action: () => setLayout({ usage: { ...usageCfg, interval: iv } }) })),
+    },
+    { ico: 'excel', label: 'Export Spreadsheet to Excel', action: () => exportUsage() },
+    '-',
+    { ico: 'gantt', label: 'Show Gantt Chart', disabled: !topUsage, action: () => setLayout({ topRight: 'gantt' }) },
+    { label: 'Show Activity Details below', disabled: layout.bottom !== 'usage', action: () => setLayout({ bottom: 'details' }) },
+  ];
   const menus: Record<string, CtxItem[]> = {
     File: [
       { ico: 'open', label: 'Open…', key: 'Ctrl+O', action: () => nav('projects') },
@@ -1366,17 +1390,19 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
       {
         label: 'Show on Top',
         sub: [
-          { ico: 'gantt', label: 'Activity Table and Gantt Chart', tick: panes.table && panes.gantt, action: () => setPanes({ ...panes, table: true, gantt: true }) },
+          { ico: 'gantt', label: 'Activity Table and Gantt Chart', tick: panes.table && panes.gantt && !topUsage, action: () => (setPanes({ ...panes, table: true, gantt: true }), setLayout({ topRight: 'gantt' })) },
+          { ico: 'usage', label: 'Activity Table and Activity Usage Spreadsheet', tick: panes.table && panes.gantt && topUsage, action: () => (setPanes({ ...panes, table: true, gantt: true }), setLayout({ topRight: 'usage' })) },
           { ico: 'table', label: 'Activity Table only', tick: panes.table && !panes.gantt, action: () => setPanes({ ...panes, table: true, gantt: false }) },
-          { label: 'Gantt Chart only', tick: !panes.table && panes.gantt, action: () => setPanes({ ...panes, table: false, gantt: true }) },
+          { label: 'Gantt Chart only', tick: !panes.table && panes.gantt && !topUsage, action: () => (setPanes({ ...panes, table: false, gantt: true }), setLayout({ topRight: 'gantt' })) },
+          { label: 'Activity Usage Spreadsheet only', tick: !panes.table && panes.gantt && topUsage, action: () => (setPanes({ ...panes, table: false, gantt: true }), setLayout({ topRight: 'usage' })) },
           dis('Activity Network'),
-          dis('Activity Usage Spreadsheet', 'not available yet'),
         ],
       },
       {
         label: 'Show on Bottom',
         sub: [
-          { ico: 'details', label: 'Activity Details', tick: panes.details, action: () => setPanes({ ...panes, details: true }) },
+          { ico: 'details', label: 'Activity Details', tick: panes.details && layout.bottom !== 'usage', action: () => (setPanes({ ...panes, details: true }), setLayout({ bottom: 'details' })) },
+          { ico: 'usage', label: 'Activity Usage Spreadsheet', tick: panes.details && layout.bottom === 'usage', action: () => (setPanes({ ...panes, details: true }), setLayout({ bottom: 'usage' })) },
           { ico: 'trace', label: 'Trace Logic (Relationships)', disabled: !selActId, action: () => openDetailTab('relationships') },
           { ico: 'usage', label: 'Resource Usage Profile (Resources page)', action: () => nav('resources') },
           { label: 'No Bottom Layout', tick: !panes.details, action: () => setPanes({ ...panes, details: false }) },
@@ -1395,6 +1421,7 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
         ],
       },
       { ico: 'timescale', label: 'Time Scale', sub: timescaleItems },
+      { ico: 'usage', label: 'Activity Usage Spreadsheet', sub: usageItems },
       '-',
       {
         ico: 'filter',
@@ -1597,6 +1624,7 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
       { ico: 'help', label: 'Keyboard Shortcuts', action: () => setDialog('shortcuts') },
       { label: 'About Keystone Scheduler', action: () => setDialog('about') },
     ],
+    usageCtx: usageItems,
     layoutDrop: layoutItems,
     barsDrop: barItems,
     timescaleDrop: timescaleItems,
@@ -1606,6 +1634,45 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
       { label: 'Export to Excel', action: exportExcel },
       { label: 'Export XER', action: exportXer },
     ],
+  };
+  const usageCtx = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setTopMenu({ id: 'usageCtx', x: e.clientX, y: e.clientY });
+  };
+  /** the spreadsheet as shown (table rows × fields × time intervals) to Excel */
+  const exportUsage = () => {
+    const ds = project.activities.flatMap((a) => [a.start, a.finish, a.actualStart]).filter(Boolean).sort() as string[];
+    if (!ds.length) return;
+    const r = usageSpread(project, calendars, props.resources, {
+      from: ds[0] < project.dataDate ? ds[0] : project.dataDate,
+      to: ds[ds.length - 1].slice(0, 10) + 'T23:59',
+      interval: usageCfg.interval,
+      fields: usageCfg.fields,
+      blProject: baselines[0],
+      bl1: baselines[1] ?? baselines[0],
+      curves,
+    });
+    const n = r.buckets.length;
+    const header = ['Activity ID', 'Activity Name', 'Field', 'Total', ...r.buckets.map((b) => b.start.slice(0, 10))];
+    const data: Cell[][] = [];
+    const bold = new Set<number>();
+    for (const row of rows) {
+      const ids = row.kind === 'act' ? [row.act.id] : row.acts.map((a) => a.id);
+      if (row.kind === 'group') bold.add(data.length);
+      usageCfg.fields.forEach((k, fi) => {
+        const v = sumUsage(r.values, ids, k, n);
+        data.push([
+          fi ? '' : row.kind === 'act' ? row.act.code : `${'  '.repeat(row.depth)}${row.label}`,
+          fi ? '' : row.kind === 'act' ? row.act.name : '',
+          usageShortLabel(k),
+          Math.round(usageTotal(k, v) * 100) / 100,
+          ...v.map((x) => (Math.abs(x) < 0.005 ? null : Math.round(x * 100) / 100)),
+        ]);
+      });
+    }
+    downloadBytes(`${project.code.replace(/[^\w.-]/g, '_')}-usage-spreadsheet.xlsx`, buildXlsx('Usage', header, data, [12, 40, 22, 14, ...r.buckets.map(() => 12)], bold));
+    notify('Activity Usage Spreadsheet exported to Excel.');
   };
   const openTop = (id: string, el: HTMLElement, hover = false) => {
     if (!hover && topMenu?.id === id) return setTopMenu(null);
@@ -1628,7 +1695,7 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
         { icon: 'gantt', title: 'Gantt Chart', on: panes.gantt, action: () => setPanes({ ...panes, gantt: !panes.gantt }) },
         { icon: 'network', title: 'Activity Network (not available yet)', disabled: true },
         { icon: 'trace', title: 'Trace Logic', on: !!trace, drop: 'traceDrop' },
-        { icon: 'usage', title: 'Activity Usage Profile – Earned Value curves', action: () => nav('evm') },
+        { icon: 'usage', title: 'Activity Usage Spreadsheet (right-click it for Spreadsheet Fields)', on: topUsage, action: () => (setPanes({ ...panes, gantt: true }), setLayout({ topRight: topUsage ? 'gantt' : 'usage' })) },
       ],
     ],
     [
@@ -1707,6 +1774,16 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
     ],
   ];
   const counts = registerCounts(project);
+  /** bottom Activity Usage Spreadsheet: the selected WBS (with its activities) or the selected activities */
+  const bottomRows: Row[] = (() => {
+    if (sel?.kind === 'group') {
+      const g = rows.find((r) => r.kind === 'group' && r.id === sel.id);
+      if (g && g.kind === 'group') return [g, ...g.acts.filter((a) => a.type !== 'WBSSummary').map((a): Row => ({ kind: 'act', act: a, depth: g.depth + 1 }))];
+    }
+    const ids = selIds.length > 1 ? inRowOrder(selIds) : selActId ? [selActId] : [];
+    return ids.map((id) => project.activities.find((a) => a.id === id)).filter((a): a is Activity => !!a).map((a): Row => ({ kind: 'act', act: a, depth: 0 }));
+  })();
+
   keyActions.current = {
     find: () => setXd({ k: 'find' }),
     replace: () => setXd({ k: 'replace' }),
@@ -1720,7 +1797,7 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
     selectAll,
   };
   return (
-    <div className="workspace" style={{ ['--row' as string]: `${layout.rowHeight ?? 24}px`, ['--grid-font' as string]: `${layout.fontSize ?? 12}px` } as React.CSSProperties}>
+    <div className="workspace" style={{ ['--row' as string]: `${effRow}px`, ['--grid-font' as string]: `${layout.fontSize ?? 12}px` } as React.CSSProperties}>
       <div className="menubar" onMouseDown={(e) => e.stopPropagation()}>
         {TOP_MENUS.map((m) => (
           <button
@@ -1928,6 +2005,28 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
             setCtxMenu({ x: e.clientX, y: e.clientY });
           }}
         >
+          {topUsage ? (
+            <UsageSheet
+              rows={rows}
+              project={project}
+              calendars={calendars}
+              resources={props.resources}
+              blProject={baselines[0]}
+              bl1={baselines[1] ?? baselines[0]}
+              curves={curves}
+              fields={usageCfg.fields}
+              interval={usageCfg.interval}
+              colWidth={usageCfg.colWidth}
+              rowHeight={effRow}
+              minWidth={paneW}
+              selectedId={sel?.id ?? null}
+              onSelect={(r) => {
+                selFromGantt.current = true;
+                setSel(r.kind === 'act' ? { kind: 'act', id: r.act.id } : { kind: 'group', id: r.id });
+              }}
+              onContextMenu={usageCtx}
+            />
+          ) : (
           <Gantt
             rows={rows}
             project={project}
@@ -1956,17 +2055,37 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
             onLink={addLink}
             minWidth={paneW}
             pane={rightRef}
-            rowHeight={layout.rowHeight ?? 24}
+            rowHeight={effRow}
             progressLine={!!layout.progressLine}
             curtains={layout.curtains}
             hint={!!layout.hintHelp}
             fmt={(d) => fmtDate(d, true)}
           />
+          )}
           <div style={{ height: ROW * 2 }} />
         </div>
         )}
       </div>
-      {selectedAct && panes.details && (
+      {panes.details && layout.bottom === 'usage' && bottomRows.length > 0 && (
+        <div className="bottom-usage" onContextMenu={usageCtx}>
+          <UsageSheet
+            rows={bottomRows}
+            project={project}
+            calendars={calendars}
+            resources={props.resources}
+            blProject={baselines[0]}
+            bl1={baselines[1] ?? baselines[0]}
+            curves={curves}
+            fields={usageCfg.fields}
+            interval={usageCfg.interval}
+            colWidth={usageCfg.colWidth}
+            rowHeight={Math.max(24, usageCfg.fields.length * 15 + 6)}
+            showNames
+            onContextMenu={usageCtx}
+          />
+        </div>
+      )}
+      {selectedAct && panes.details && layout.bottom !== 'usage' && (
         <Details
           key={selectedAct.id}
           act={selectedAct}
@@ -2029,6 +2148,15 @@ export function ActivitiesView(props: { projectId: string; calendars: Calendar[]
           onExcel={exportExcel}
           onWebsite={() => saveHtml(`${project.code.replace(/[^\w.-]/g, '_')}-website.html`, websiteHtml())}
           onJson={() => downloadText(`${project.code.replace(/[^\w.-]/g, '_')}.keystone.json`, JSON.stringify(project, null, 1))}
+          onClose={() => setXd(null)}
+        />
+      )}
+      {xd?.k === 'usageFields' && (
+        <UsageFieldsDialog
+          fields={usageCfg.fields}
+          interval={usageCfg.interval}
+          colWidth={usageCfg.colWidth}
+          onApply={(fields, interval, colWidth) => setLayout({ usage: { fields, interval, colWidth } })}
           onClose={() => setXd(null)}
         />
       )}

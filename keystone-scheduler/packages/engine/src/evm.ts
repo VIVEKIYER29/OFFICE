@@ -63,7 +63,7 @@ export function percentComplete(a: Activity, p?: Project): number {
 const clamp = (x: number) => Math.max(0, Math.min(100, x));
 
 // --------------------------- Spreads ---------------------------
-export type Interval = 'Day' | 'Week' | 'Month';
+export type Interval = 'Day' | 'Week' | 'Month' | 'Quarter' | 'Year';
 export interface Bucket {
   start: string;
   end: string;
@@ -78,9 +78,10 @@ export function buckets(from: number, to: number, interval: Interval): Bucket[] 
     const wd = new Date(s * 60000).getUTCDay(); // align to Monday
     s -= ((wd + 6) % 7) * DAY;
   }
-  if (interval === 'Month') {
+  if (interval === 'Month' || interval === 'Quarter' || interval === 'Year') {
     const d = new Date(s * 60000);
-    s = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) / 60000;
+    const m = interval === 'Month' ? d.getUTCMonth() : interval === 'Quarter' ? d.getUTCMonth() - (d.getUTCMonth() % 3) : 0;
+    s = Date.UTC(d.getUTCFullYear(), m, 1) / 60000;
   }
   let guard = 0;
   while (s < to && guard++ < 5000) {
@@ -89,7 +90,8 @@ export function buckets(from: number, to: number, interval: Interval): Bucket[] 
     else if (interval === 'Week') e = s + 7 * DAY;
     else {
       const d = new Date(s * 60000);
-      e = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1) / 60000;
+      const step = interval === 'Year' ? 12 : interval === 'Quarter' ? 3 : 1;
+      e = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + step, 1) / 60000;
     }
     out.push({ s, e, start: fromMin(s), end: fromMin(e) });
     s = e;

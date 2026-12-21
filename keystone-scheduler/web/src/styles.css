@@ -292,3 +292,42 @@ tr.driving-row td { background: #fff7ee; }
 .statusbar .warn { color: #b7811a; font-weight: 600; }
 .statusbar .link { cursor: pointer; text-decoration: underline; }
 @media print { .statusbar { display: none; } }
+
+/* ---- Activity Usage Spreadsheet ---- */
+.usage { font-size: 11px; position: relative; background: #fff; }
+.usage .hdr { position: sticky; top: 0; z-index: 4; display: flex; height: 54px; background: #eef1f5; border-bottom: 1px solid var(--line); }
+.usage .hdr .uc { display: flex; align-items: flex-end; padding: 4px 6px; font-weight: 600; border-right: 1px solid var(--line); background: #eef1f5; }
+.usage .ubk { display: flex; flex-direction: column; flex: none; }
+.usage .ub-top, .usage .ub-bot { display: flex; height: 26px; }
+.usage .ub-top div { border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); text-align: center; font-weight: 600; padding-top: 6px; overflow: hidden; white-space: nowrap; }
+.usage .ub-bot div { border-right: 1px solid var(--line); text-align: center; padding-top: 6px; flex: none; }
+.usage .ub-bot div.dd { background: #dbe9f8; font-weight: 700; }
+.usage .ur { display: flex; border-bottom: 1px solid #e3e6eb; cursor: default; }
+.usage .ur.sel { background: var(--sel); }
+.usage .ur.grp { background: #f6eddc; font-weight: 600; }
+.usage .uc { flex: none; border-right: 1px solid #e3e6eb; display: flex; flex-direction: column; justify-content: center; overflow: hidden; }
+.usage .uc.num .ul { text-align: right; padding-right: 4px; }
+.usage .uc.sticky { position: sticky; z-index: 2; background: inherit; }
+.usage .ur .uc.sticky { background: #fafbfc; }
+.usage .ur.grp .uc.sticky { background: #efe4cf; }
+.usage .ur.sel .uc.sticky { background: var(--sel); }
+.usage .uc.names { padding: 0 6px; white-space: nowrap; text-overflow: ellipsis; }
+.usage .uc.lab .ul { padding-left: 6px; color: #3c4452; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.usage .ul { height: var(--uh); line-height: var(--uh); font-variant-numeric: tabular-nums; }
+.usage .uc.tot { font-weight: 600; }
+.bottom-usage { height: 260px; flex: none; overflow: auto; border-top: 2px solid var(--line); }
+/* Fields dialog */
+.ufd { display: grid; grid-template-columns: 280px 56px 1fr 44px 130px; gap: 8px; height: 470px; }
+.ufd-tree, .ufd-sel { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+.ufd-h { background: #eef1f5; padding: 5px 8px; font-weight: 600; border-bottom: 1px solid var(--line); }
+.ufd-list { flex: 1; overflow: auto; padding: 2px 0; }
+.ufd-mode { padding: 3px 6px; background: #e3f5e6; cursor: pointer; font-weight: 600; }
+.ufd-grp { padding: 3px 6px 3px 20px; background: #e3f6fa; cursor: pointer; }
+.ufd-grp.on, .ufd-f.on { background: var(--accent); color: #fff; }
+.ufd-f { padding: 2px 6px 2px 38px; cursor: pointer; white-space: nowrap; }
+.ufd-sel .ufd-f { padding-left: 10px; }
+.ufd-f:hover:not(.on) { background: #eef3fa; }
+.pm { display: inline-block; width: 12px; text-align: center; font-weight: 700; }
+.ufd-arrows, .ufd-move { display: flex; flex-direction: column; gap: 6px; justify-content: center; }
+.ufd-btns { display: flex; flex-direction: column; gap: 6px; }
+.ufd-sel > .inline { padding: 6px 8px; border-top: 1px solid var(--line); background: #fafbfc; flex-wrap: wrap; white-space: nowrap; margin-top: 0 !important; }

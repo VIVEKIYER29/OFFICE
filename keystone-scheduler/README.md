@@ -145,6 +145,15 @@ TCPI, VAC, BEI. With no baseline assigned, the current project acts as its own b
 - **Admin**: Admin Preferences (hours/day for new calendars, maximum baselines per project, default resource price), **Admin Categories** (baseline types, expense categories, document categories / status, risk types, units of measure, notebook topics), **Currencies**, **Financial Period Calendars** (generate monthly / weekly periods).
 - Enterprise dictionaries are stored on the server (`GET/PUT /api/enterprise/:key`) and shared by all projects.
 
+**Activity Usage Spreadsheet (P6 time-phased view)**
+- View → Show on Top → *Activity Table and Activity Usage Spreadsheet* (or the toolbar Usage button) puts a time-phased spreadsheet beside the table in place of the Gantt chart. View → Show on Bottom → *Activity Usage Spreadsheet* shows it for the selected WBS (with its activities) or the selected activities.
+- Right-click the spreadsheet → **Spreadsheet Fields…** opens the P6 Fields dialog: Available Options grouped **Cumulative / Time Interval** × **Costs / Earned Value / Financial Period Value / Units**, ▶ ▶▶ ◀ ◀◀ to add and remove, ▲▼ to order, OK / Cancel / Apply / Default.
+  - Costs: Actual, At Completion, BL Project Actual, BL Project, BL1 Actual, BL1, Budgeted, Remaining, Remaining Late — each for Expense, Labor, Material, Nonlabor and Total.
+  - Units: the same measures for Labor and Nonlabor units.
+  - Earned Value: Actual Cost, Earned Value Cost / Labor Units, Estimate At Completion Cost / Labor Units, Estimate To Complete (cost / labor units), Planned Value Cost / Labor Units.
+  - Financial Period Value: Past Period Actual Total Cost, Actual Units and Earned Value Cost from Store Period Performance.
+- Time interval Day, Week, Month, Quarter or Year; WBS bands roll up their activities; a Total column; the data-date period is highlighted. Actuals are spread from actual start to actual finish / data date, remaining over the remaining early dates, remaining late over late dates, budgeted over the planned dates, baselines from the baseline snapshot, and resource curves are applied. Right-click → Export Spreadsheet to Excel.
+
 **Progress and analysis**
 - **Status tab progress entry**: once **Started** is ticked, Physical % Complete and Activity % Complete can be typed in (Enter or leave the field to apply). Remaining Duration follows the % entered: RD = OD × (100 − %). Resource units follow too: each assignment's units at completion are split into Actual = AtC × % and Remaining = AtC × (100 − %), so actual and remaining cost follow. Ticking **Finished**, or entering 100 %, marks the activity 100 % complete: RD 0, physical 100 %, all steps 100 %, remaining resource units and expense costs moved to actual. Each change reschedules and can be undone with Ctrl+Z.
 - **Tools ▾ → Update Progress**: statuses all work planned before a new data date as scheduled, then reschedules.
